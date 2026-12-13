@@ -5,6 +5,7 @@ import {
   ChevronUp,
   CreditCard,
   Edit,
+  FileText,
   History as HistoryIcon,
   Plus,
   Trash2,
@@ -16,6 +17,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import BankLogo from "@/components/BankLogo";
+import AccountStatementDialog from "@/components/AccountStatementDialog";
 import InterestRateManager from "@/components/InterestRateManager";
 import LoanAmortizationSchedule from "@/components/LoanAmortizationSchedule";
 import LoanScheduleComparison from "@/components/LoanScheduleComparison";
@@ -97,6 +99,10 @@ export default function Accounts() {
   const [selectedLoanAccount, setSelectedLoanAccount] = useState<Account | null>(null);
   const [selectedRateHistory, setSelectedRateHistory] = useState<InterestRateHistory[]>([]);
   const [selectedActualPayments, setSelectedActualPayments] = useState<LoanEMIPayment[]>([]);
+
+  // Account Statement Dialog State
+  const [statementAccount, setStatementAccount] = useState<Account | null>(null);
+  const [statementDialogOpen, setStatementDialogOpen] = useState(false);
 
   const currency = profile?.default_currency || 'INR';
 
@@ -324,7 +330,13 @@ export default function Accounts() {
           <h1 className="text-3xl font-bold">Accounts</h1>
           <p className="text-muted-foreground">Manage your financial accounts</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
+          <Link to="/statements">
+            <Button variant="outline">
+              <FileText className="mr-2 h-4 w-4 text-primary" />
+              Statements (SOA)
+            </Button>
+          </Link>
           <Link to="/voice-transact?intent=account">
             <Button>
               <Sparkles className="mr-2 h-4 w-4 text-primary" />
@@ -419,6 +431,18 @@ export default function Accounts() {
                         <Button
                           variant="outline"
                           size="sm"
+                          onClick={() => {
+                            setStatementAccount(account);
+                            setStatementDialogOpen(true);
+                          }}
+                          className="flex-1"
+                        >
+                          <FileText className="h-4 w-4 mr-2" />
+                          Statement
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
                           onClick={() => navigate(`/accounts/edit/${account.id}`)}
                           className="flex-1"
                         >
@@ -432,10 +456,8 @@ export default function Accounts() {
                             setAccountToDelete(account);
                             setDeleteDialogOpen(true);
                           }}
-                          className="flex-1"
                         >
-                          <Trash2 className="h-4 w-4 mr-2 text-danger" />
-                          Delete
+                          <Trash2 className="h-4 w-4 text-danger" />
                         </Button>
                       </div>
                     </CardContent>
@@ -482,6 +504,18 @@ export default function Accounts() {
                         </p>
                       </div>
                       <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => {
+                            setStatementAccount(account);
+                            setStatementDialogOpen(true);
+                          }}
+                        >
+                          <FileText className="mr-2 h-4 w-4" />
+                          Statement
+                        </Button>
                         <Button
                           variant="outline"
                           size="sm"
@@ -791,6 +825,18 @@ export default function Accounts() {
                             variant="outline"
                             size="sm"
                             className="flex-1"
+                            onClick={() => {
+                              setStatementAccount(account);
+                              setStatementDialogOpen(true);
+                            }}
+                          >
+                            <FileText className="mr-2 h-4 w-4" />
+                            Statement
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="flex-1"
                             onClick={() => navigate(`/accounts/edit/${account.id}`)}
                           >
                             <Edit className="mr-2 h-4 w-4" />
@@ -958,6 +1004,18 @@ export default function Accounts() {
                           variant="outline"
                           size="sm"
                           className="flex-1"
+                          onClick={() => {
+                            setStatementAccount(account);
+                            setStatementDialogOpen(true);
+                          }}
+                        >
+                          <FileText className="mr-2 h-4 w-4" />
+                          Statement
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="flex-1"
                           onClick={() => navigate(`/accounts/edit/${account.id}`)}
                         >
                           <Edit className="mr-2 h-4 w-4" />
@@ -982,6 +1040,13 @@ export default function Accounts() {
           )}
         </>
       )}
+
+      <AccountStatementDialog
+        account={statementAccount}
+        open={statementDialogOpen}
+        onOpenChange={setStatementDialogOpen}
+        currency={currency}
+      />
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <AlertDialogContent>

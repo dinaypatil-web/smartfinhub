@@ -10,6 +10,7 @@ import {
   ArrowLeftRight, 
   PieChart, 
   BarChart3, 
+  FileText,
   Sparkles, 
   Settings, 
   Database,
@@ -71,6 +72,8 @@ export default function Sidebar({ className = '' }: SidebarProps) {
         return <PieChart className={iconClass} />;
       case '/reports':
         return <BarChart3 className={iconClass} />;
+      case '/statements':
+        return <FileText className={iconClass} />;
       case '/ai-analysis':
         return <Sparkles className={iconClass} />;
       case '/settings':

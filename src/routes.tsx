@@ -10,6 +10,7 @@ const Transactions = lazy(() => import('./pages/Transactions'));
 const TransactionForm = lazy(() => import('./pages/TransactionForm'));
 const Budgets = lazy(() => import('./pages/Budgets'));
 const Reports = lazy(() => import('./pages/Reports'));
+const Statements = lazy(() => import('./pages/Statements'));
 const Settings = lazy(() => import('./pages/Settings'));
 const BackupRestore = lazy(() => import('./pages/BackupRestore'));
 const AIAnalysisPage = lazy(() => import('./pages/AIAnalysisPage'));
@@ -145,6 +146,13 @@ const routes: RouteConfig[] = [
     name: 'Reports',
     path: '/reports',
     element: <ProtectedRoute><Reports /></ProtectedRoute>,
+    visible: true,
+    protected: true,
+  },
+  {
+    name: 'Statements',
+    path: '/statements',
+    element: <ProtectedRoute><Statements /></ProtectedRoute>,
     visible: true,
     protected: true,
   },

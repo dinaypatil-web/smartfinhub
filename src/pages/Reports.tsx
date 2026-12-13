@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useHybridAuth as useAuth } from '@/contexts/HybridAuthContext';
 import { transactionApi, accountApi, emiApi, categoryApi, creditCardStatementApi } from '@/db/api';
 import type { Transaction, Account, EMITransaction, ExpenseCategory } from '@/types/types';
@@ -10,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
-import { Loader2, Download, TrendingUp, TrendingDown, Calendar, CreditCard, ArrowRight } from 'lucide-react';
+import { Loader2, Download, TrendingUp, TrendingDown, Calendar, CreditCard, ArrowRight, FileText } from 'lucide-react';
 import { formatCurrency, formatDate } from '@/utils/format';
 import { calculateTotalDueAmount, getBillingCycleInfo } from '@/utils/billingCycleCalculations';
 import { INCOME_CATEGORIES } from '@/constants/incomeCategories';
@@ -468,9 +469,17 @@ export default function Reports() {
 
   return (
     <div className="container mx-auto p-6 space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold">Reports</h1>
-        <p className="text-muted-foreground">View and analyze your financial data</p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Reports</h1>
+          <p className="text-muted-foreground">View and analyze your financial data</p>
+        </div>
+        <Link to="/statements">
+          <Button variant="outline">
+            <FileText className="mr-2 h-4 w-4 text-primary" />
+            Generate Official Statements (Ind AS / GAAP)
+          </Button>
+        </Link>
       </div>
 
       <Card>
