@@ -53,6 +53,8 @@ export default function AccountForm() {
   const [calculatedEMI, setCalculatedEMI] = useState<number>(0);
   const [availableBanks, setAvailableBanks] = useState(getBanksByCountry(formData.country));
   const [emiPayments, setEmiPayments] = useState<Array<Omit<LoanEMIPayment, 'id' | 'user_id' | 'account_id' | 'created_at' | 'updated_at'>>>([]);
+  const [emiPaymentsModified, setEmiPaymentsModified] = useState(false);
+  const [balanceSyncedFromHistory, setBalanceSyncedFromHistory] = useState(false);
 
   // Calculate EMI whenever loan details change
   useEffect(() => {
@@ -238,17 +240,19 @@ export default function AccountForm() {
       if (id) {
         await accountApi.updateAccount(id, accountData);
 
-        if (formData.account_type === 'loan' && emiPayments.length > 0) {
+        if (formData.account_type === 'loan' && (emiPayments.length > 0 || emiPaymentsModified)) {
           await loanEMIPaymentApi.deletePaymentsByAccount(id);
-          const paymentsToSave = emiPayments.map(payment => {
-            const { id: _id, created_at, updated_at, ...paymentData } = payment as any;
-            return {
-              ...paymentData,
-              user_id: user.id,
-              account_id: id,
-            };
-          });
-          await loanEMIPaymentApi.createBulkPayments(paymentsToSave);
+          if (emiPayments.length > 0) {
+            const paymentsToSave = emiPayments.map(payment => {
+              const { id: _id, created_at, updated_at, ...paymentData } = payment as any;
+              return {
+                ...paymentData,
+                user_id: user.id,
+                account_id: id,
+              };
+            });
+            await loanEMIPaymentApi.createBulkPayments(paymentsToSave);
+          }
         }
 
         // Clear dashboard cache to reflect updated account
@@ -594,10 +598,18 @@ export default function AccountForm() {
                 type="number"
                 step="0.01"
                 value={formData.balance}
-                onChange={(e) => setFormData({ ...formData, balance: e.target.value })}
+                onChange={(e) => {
+                  setBalanceSyncedFromHistory(false);
+                  setFormData({ ...formData, balance: e.target.value });
+                }}
                 placeholder="0.00"
                 required
               />
+              {formData.account_type === 'loan' && balanceSyncedFromHistory && (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                  Auto-updated from EMI Payment History (up-to-date outstanding principal)
+                </p>
+              )}
             </div>
 
             {formData.account_type === 'credit_card' && (
@@ -763,6 +775,14 @@ export default function AccountForm() {
                   loanStartDate={formData.loan_start_date}
                   currency={formData.currency}
                   onPaymentsChange={setEmiPayments}
+                  onOutstandingChange={(newOutstanding) => {
+                    setEmiPaymentsModified(true);
+                    setBalanceSyncedFromHistory(true);
+                    setFormData(prev => ({
+                      ...prev,
+                      balance: newOutstanding.toFixed(2),
+                    }));
+                  }}
                   initialPayments={emiPayments}
                   accountId={id}
                   interestRateType={formData.interest_rate_type as 'fixed' | 'floating'}

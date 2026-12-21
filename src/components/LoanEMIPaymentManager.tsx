@@ -29,6 +29,7 @@ interface LoanEMIPaymentManagerProps {
   loanStartDate: string;
   currency: string;
   onPaymentsChange: (payments: EMIPaymentEntry[]) => void;
+  onOutstandingChange?: (newOutstanding: number) => void;
   initialPayments?: EMIPaymentEntry[];
   accountId?: string;
   interestRateType: 'fixed' | 'floating';
@@ -41,6 +42,7 @@ export default function LoanEMIPaymentManager({
   loanStartDate,
   currency,
   onPaymentsChange,
+  onOutstandingChange,
   initialPayments = [],
   accountId,
   interestRateType,
@@ -61,6 +63,23 @@ export default function LoanEMIPaymentManager({
   }>({ principal_component: '', interest_component: '' });
   const [rateHistory, setRateHistory] = useState<InterestRateHistory[]>([]);
   const [loadingRates, setLoadingRates] = useState(false);
+
+  const getUpToDateOutstanding = (list: EMIPaymentEntry[]) => {
+    if (list.length === 0) return loanPrincipal;
+    const todayStr = new Date().toISOString().split('T')[0];
+    const upToDate = list
+      .filter((p) => (p.payment_date || '').slice(0, 10) <= todayStr)
+      .sort((a, b) => {
+        const da = (a.payment_date || '').slice(0, 10);
+        const db = (b.payment_date || '').slice(0, 10);
+        if (da !== db) return da.localeCompare(db);
+        return (a.payment_number || 0) - (b.payment_number || 0);
+      });
+    if (upToDate.length > 0) {
+      return upToDate[upToDate.length - 1].outstanding_principal;
+    }
+    return list[list.length - 1].outstanding_principal;
+  };
 
   useEffect(() => {
     onPaymentsChange(payments);
@@ -178,7 +197,8 @@ export default function LoanEMIPaymentManager({
       outstandingPrincipal,
       paymentsToCalculate,
       rateHistoryForCalculation,
-      dueDayOfMonth
+      dueDayOfMonth,
+      interestRate
     );
 
     const startingPaymentNumber = payments.length + 1;
@@ -190,21 +210,34 @@ export default function LoanEMIPaymentManager({
       transaction_id: null
     }));
 
-    setPayments([...payments, ...paymentsWithNotes]);
+    const nextPayments = [...payments, ...paymentsWithNotes];
+    setPayments(nextPayments);
     setEmiEntries([]);
+
+    const newOutstanding = getUpToDateOutstanding(nextPayments);
+    onOutstandingChange?.(newOutstanding);
 
     toast({
       title: 'Success',
-      description: `Calculated components for ${calculatedPayments.length} payments.`,
+      description: `Calculated components for ${calculatedPayments.length} payments. Outstanding balance updated to ${formatCurrency(newOutstanding, currency)}.`,
     });
   };
 
   const handleRemovePayment = (index: number) => {
-    const updatedPayments = payments.filter((_, i) => i !== index).map((payment, idx) => ({
-      ...payment,
-      payment_number: idx + 1
-    }));
+    const filtered = payments.filter((_, i) => i !== index);
+    let runningOutstanding = loanPrincipal;
+    const updatedPayments = filtered.map((payment, idx) => {
+      runningOutstanding = Math.max(0, Math.round((runningOutstanding - payment.principal_component) * 100) / 100);
+      return {
+        ...payment,
+        payment_number: idx + 1,
+        outstanding_principal: runningOutstanding,
+      };
+    });
+
     setPayments(updatedPayments);
+    const newOutstanding = getUpToDateOutstanding(updatedPayments);
+    onOutstandingChange?.(newOutstanding);
   };
 
   const handleStartEdit = (index: number) => {
@@ -262,6 +295,10 @@ export default function LoanEMIPaymentManager({
 
     setPayments(updatedPayments);
     setEditingIndex(null);
+
+    const newOutstanding = getUpToDateOutstanding(updatedPayments);
+    onOutstandingChange?.(newOutstanding);
+
     toast({
       title: 'Success',
       description: 'Payment updated successfully.',

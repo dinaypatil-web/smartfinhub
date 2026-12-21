@@ -8,10 +8,11 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Loader2, ArrowLeft, TrendingDown, AlertCircle, RefreshCw, Trash2, Sparkles } from 'lucide-react';
+import { Loader2, ArrowLeft, TrendingDown, AlertCircle, RefreshCw, Trash2, Sparkles, Edit } from 'lucide-react';
 import { formatCurrency } from '@/utils/format';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
+import { cache } from '@/utils/cache';
 
 export default function LoanEMIHistory() {
   const navigate = useNavigate();
@@ -71,11 +72,73 @@ export default function LoanEMIHistory() {
 
     try {
       setCalculating(true);
+      const deletedPayment = emiPayments.find(p => p.id === paymentId);
       await loanEMIPaymentApi.deletePayment(paymentId);
-      setEMIPayments(emiPayments.filter(p => p.id !== paymentId));
+
+      const remaining = emiPayments
+        .filter(p => p.id !== paymentId)
+        .sort((a, b) => a.payment_number - b.payment_number);
+
+      let updatedPayments = remaining;
+      let updatedBalance = selectedAccount ? Number(selectedAccount.balance) : 0;
+
+      if (selectedAccount) {
+        if (selectedAccount.loan_principal !== null && selectedAccount.loan_principal !== undefined) {
+          let running = Number(selectedAccount.loan_principal);
+          updatedPayments = remaining.map((p, idx) => {
+            running = Math.max(0, Math.round((running - Number(p.principal_component)) * 100) / 100);
+            return {
+              ...p,
+              payment_number: idx + 1,
+              outstanding_principal: running,
+            };
+          });
+
+          // Persist updated payment numbers & outstanding balances
+          await Promise.all(
+            updatedPayments.map((p, idx) => {
+              const orig = remaining[idx];
+              if (
+                orig.payment_number !== p.payment_number ||
+                Math.abs(Number(orig.outstanding_principal) - p.outstanding_principal) > 0.009
+              ) {
+                return loanEMIPaymentApi.updatePayment(p.id, {
+                  payment_number: p.payment_number,
+                  outstanding_principal: p.outstanding_principal,
+                });
+              }
+              return Promise.resolve(orig);
+            })
+          );
+
+          const todayStr = new Date().toISOString().split('T')[0];
+          const upToDate = updatedPayments
+            .filter(p => (p.payment_date || '').slice(0, 10) <= todayStr)
+            .sort((a, b) => (a.payment_date || '').slice(0, 10).localeCompare((b.payment_date || '').slice(0, 10)));
+
+          updatedBalance = upToDate.length > 0
+            ? upToDate[upToDate.length - 1].outstanding_principal
+            : updatedPayments.length > 0
+              ? updatedPayments[updatedPayments.length - 1].outstanding_principal
+              : Number(selectedAccount.loan_principal);
+        } else if (deletedPayment) {
+          updatedBalance = Math.max(
+            0,
+            Math.round((Number(selectedAccount.balance) + Number(deletedPayment.principal_component)) * 100) / 100
+          );
+        }
+
+        await accountApi.updateAccount(selectedAccount.id, { balance: updatedBalance });
+        setLoanAccounts(prev =>
+          prev.map(acc => (acc.id === selectedAccount.id ? { ...acc, balance: updatedBalance } : acc))
+        );
+        cache.clearPattern('dashboard-');
+      }
+
+      setEMIPayments(updatedPayments);
       toast({
         title: 'Success',
-        description: 'Payment record deleted successfully.',
+        description: 'Payment record deleted and outstanding balance updated.',
       });
     } catch (error) {
       console.error('Error deleting payment:', error);
@@ -132,6 +195,16 @@ export default function LoanEMIHistory() {
                   <RefreshCw className="h-4 w-4 mr-2" />
                   EMI Simulator
                 </Button>
+                {selectedAccountId && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => navigate(`/accounts/edit/${selectedAccountId}`)}
+                  >
+                    <Edit className="h-4 w-4 mr-2" />
+                    Edit Loan Account
+                  </Button>
+                )}
               </div>
             </div>
             <p className="text-slate-600 dark:text-slate-400">Track principal and interest payments for your loans</p>
