@@ -179,10 +179,10 @@ export default function GlobalChatbot() {
   const isAuthPage = ['/login', '/register', '/reset-password', '/auth/callback', '/confirm-email'].includes(location.pathname);
 
   useEffect(() => {
-    if (user && open) {
+    if (user?.id && open) {
       loadData();
     }
-  }, [user, open]);
+  }, [user?.id, open]);
 
   // Load accounts/transactions/categories context
   const loadData = async () => {

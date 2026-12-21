@@ -237,7 +237,7 @@ export default function Settings() {
         default_currency: profile.default_currency,
       });
     }
-  }, [profile]);
+  }, [profile?.id, profile?.default_country, profile?.default_currency]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

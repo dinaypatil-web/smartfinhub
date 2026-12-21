@@ -55,11 +55,11 @@ export default function Budgets() {
   const currency = profile?.default_currency || 'INR';
 
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       loadCategories();
       loadBudgetAnalysis();
     }
-  }, [user, selectedMonth, selectedYear]);
+  }, [user?.id, selectedMonth, selectedYear]);
 
   const loadCategories = async () => {
     if (!user) return;

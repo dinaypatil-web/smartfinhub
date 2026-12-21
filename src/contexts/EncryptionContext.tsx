@@ -10,7 +10,7 @@
  * - Key derived from user password
  */
 
-import { createContext, useContext, useState, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useState, useCallback, useMemo, ReactNode } from 'react';
 import {
   deriveKey,
   generateSalt,
@@ -170,7 +170,7 @@ export function EncryptionProvider({ children }: { children: ReactNode }) {
     return decryptArray(array, encryptionKey, fieldsToDecrypt, fieldTypes);
   }, [encryptionKey]);
 
-  const value: EncryptionContextType = {
+  const value: EncryptionContextType = useMemo(() => ({
     isKeyReady: encryptionKey !== null,
     initializeKey,
     createNewKey,
@@ -181,7 +181,18 @@ export function EncryptionProvider({ children }: { children: ReactNode }) {
     decryptObject: decryptObjectData,
     encryptArray: encryptArrayData,
     decryptArray: decryptArrayData,
-  };
+  }), [
+    encryptionKey,
+    initializeKey,
+    createNewKey,
+    clearKey,
+    encryptData,
+    decryptData,
+    encryptObjectData,
+    decryptObjectData,
+    encryptArrayData,
+    decryptArrayData,
+  ]);
 
   return (
     <EncryptionContext.Provider value={value}>

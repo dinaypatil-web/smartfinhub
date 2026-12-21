@@ -75,7 +75,7 @@ export default function Dashboard() {
   const currency = profile?.default_currency || 'INR';
 
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       // Add a small delay to allow the UI to render first
       const timer = setTimeout(() => {
         loadDashboardData();
@@ -83,7 +83,7 @@ export default function Dashboard() {
 
       return () => clearTimeout(timer);
     }
-  }, [user, location.key]);
+  }, [user?.id, location.key]);
 
   const loadDashboardData = async () => {
     if (!user) return;
@@ -107,7 +107,9 @@ export default function Dashboard() {
       return;
     }
 
-    setLoading(true);
+    if (!summary) {
+      setLoading(true);
+    }
     try {
       // Get current month date range for expense breakdown
       const now = new Date();

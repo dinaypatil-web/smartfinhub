@@ -74,10 +74,10 @@ export default function AccountForm() {
   }, [formData.loan_principal, formData.current_interest_rate, formData.loan_tenure_months, formData.account_type]);
 
   useEffect(() => {
-    if (id && user) {
+    if (id && user?.id) {
       loadAccount();
     }
-  }, [id, user]);
+  }, [id, user?.id]);
 
   useEffect(() => {
     const banks = getBanksByCountry(formData.country);

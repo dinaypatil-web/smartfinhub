@@ -107,15 +107,17 @@ export default function Accounts() {
   const currency = profile?.default_currency || 'INR';
 
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       loadAccounts();
     }
-  }, [user, location.key]);
+  }, [user?.id, location.key]);
 
   const loadAccounts = async () => {
     if (!user) return;
 
-    setLoading(true);
+    if (accounts.length === 0) {
+      setLoading(true);
+    }
     try {
       const data = await accountApi.getAccounts(user.id);
       setAccounts(data);

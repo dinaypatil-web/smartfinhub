@@ -7,7 +7,7 @@
  * - Encryption: Initializes client-side encryption key on login
  */
 
-import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import { useAuth0 } from '@auth0/auth0-react';
 import { supabase } from '@/db/supabase';
 import type { Profile } from '@/types/types';
@@ -63,7 +63,51 @@ export function HybridAuthProvider({ children }: { children: ReactNode }) {
 
   const [user, setUser] = useState<any | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [loading, setLoading] = useState(true);  const [authProvider, setAuthProvider] = useState<'auth0' | 'supabase' | null>(null);  // Sync Auth0 user with Supabase
+  const [loading, setLoading] = useState(true);
+  const [authProvider, setAuthProvider] = useState<'auth0' | 'supabase' | null>(null);
+  const [authSettled, setAuthSettled] = useState(false);
+
+  const userRef = useRef<any | null>(null);
+  const profileRef = useRef<Profile | null>(null);
+
+  const setStableUser = useCallback((nextUser: any | null) => {
+    setUser((prev: any | null) => {
+      if (
+        prev &&
+        nextUser &&
+        prev.id === nextUser.id &&
+        prev.sub === nextUser.sub &&
+        prev.email === nextUser.email &&
+        prev.phone === nextUser.phone
+      ) {
+        userRef.current = prev;
+        return prev;
+      }
+      userRef.current = nextUser;
+      return nextUser;
+    });
+  }, []);
+
+  const setStableProfile = useCallback((nextProfile: Profile | null) => {
+    setProfile((prev: Profile | null) => {
+      if (
+        prev &&
+        nextProfile &&
+        prev.id === nextProfile.id &&
+        prev.email === nextProfile.email &&
+        prev.phone === nextProfile.phone &&
+        prev.default_country === nextProfile.default_country &&
+        prev.default_currency === nextProfile.default_currency &&
+        prev.role === nextProfile.role &&
+        prev.encryption_salt === nextProfile.encryption_salt
+      ) {
+        profileRef.current = prev;
+        return prev;
+      }
+      profileRef.current = nextProfile;
+      return nextProfile;
+    });
+  }, []);  // Sync Auth0 user with Supabase
   const syncAuth0UserWithSupabase = useCallback(async (auth0User: any) => {
     try {
       // Check if profile exists in Supabase
@@ -102,7 +146,7 @@ export function HybridAuthProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        setProfile(newProfile);
+        setStableProfile(newProfile);
       } else {
         // Update auth0_sub if not set
         if (!existingProfile.auth0_sub) {
@@ -111,38 +155,39 @@ export function HybridAuthProvider({ children }: { children: ReactNode }) {
             .update({ auth0_sub: auth0User.sub })
             .eq('id', existingProfile.id);
         }
-        setProfile(existingProfile);
+        setStableProfile(existingProfile);
       }
     } catch (error) {
       console.error('Error syncing Auth0 user:', error);
     }
-  }, [toast]);
+  }, [toast, setStableProfile]);
 
   // Refresh profile from Supabase
   const refreshProfile = useCallback(async () => {
-    if (user) {
+    const activeUser = userRef.current || user;
+    if (activeUser) {
       try {
         let userProfile: Profile | null = null;
 
-        if (authProvider === 'auth0' && user.email) {
+        if (authProvider === 'auth0' && activeUser.email) {
           // For Auth0 users, fetch by email
           const { data } = await supabase
             .from('profiles')
             .select('*')
-            .eq('email', user.email)
+            .eq('email', activeUser.email)
             .maybeSingle();
           userProfile = data;
-        } else if (authProvider === 'supabase' && user.id) {
+        } else if (authProvider === 'supabase' && activeUser.id) {
           // For Supabase users, fetch by ID
-          userProfile = await profileApi.getProfile(user.id);
+          userProfile = await profileApi.getProfile(activeUser.id);
         }
 
-        setProfile(userProfile);
+        setStableProfile(userProfile);
       } catch (error) {
         console.error('Error fetching profile:', error);
       }
     }
-  }, [user, authProvider]);
+  }, [user, authProvider, setStableProfile]);
 
   // Auth0 login methods
   const loginWithGoogle = useCallback(async () => {
@@ -208,13 +253,14 @@ export function HybridAuthProvider({ children }: { children: ReactNode }) {
         throw new Error('Please verify your email address before signing in. Check your inbox for the confirmation link.');
       }
 
-      setUser(data.user);
+      setStableUser(data.user);
       setAuthProvider('supabase');
+      setAuthSettled(true);
       
       // Load profile and initialize encryption
       const userProfile = await profileApi.getProfile(data.user.id);
       if (userProfile) {
-        setProfile(userProfile);
+        setStableProfile(userProfile);
         
         // Initialize encryption key if salt exists
         if (userProfile.encryption_salt) {
@@ -298,9 +344,10 @@ export function HybridAuthProvider({ children }: { children: ReactNode }) {
             });
         }        // Load profile
         const profile = await profileApi.getProfile(data.user.id);
-        setProfile(profile);
-        setUser(data.user);
+        setStableProfile(profile);
+        setStableUser(data.user);
         setAuthProvider('supabase');
+        setAuthSettled(true);
 
         toast({
           title: 'Success',
@@ -342,8 +389,8 @@ export function HybridAuthProvider({ children }: { children: ReactNode }) {
         await supabase.auth.signOut();
       }
 
-      setUser(null);
-      setProfile(null);
+      setStableUser(null);
+      setStableProfile(null);
       setAuthProvider(null);
       
       // Clear encryption key from memory
@@ -369,68 +416,93 @@ export function HybridAuthProvider({ children }: { children: ReactNode }) {
       try {
         // Check Auth0 first
         if (isAuth0Authenticated && auth0User) {
-          setUser(auth0User);
+          setStableUser(auth0User);
           setAuthProvider('auth0');
-          setLoading(false); // Set loading false immediately
+          setLoading(false);
+          setAuthSettled(true);
           
-          // Sync with Supabase in background (non-blocking)
-          syncAuth0UserWithSupabase(auth0User).then(() => {          });
+          // Sync with Supabase in background only if profile not already loaded for this user
+          if (profileRef.current?.email !== auth0User.email) {
+            syncAuth0UserWithSupabase(auth0User);
+          }
           return;
         }
 
         // Check Supabase session
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.user) {
-          setUser(session.user);
+          setStableUser(session.user);
           setAuthProvider('supabase');
-          setLoading(false); // Set loading false immediately
+          setLoading(false);
+          setAuthSettled(true);
           
-          // Load profile and initialize encryption in background (non-blocking)
-          profileApi.getProfile(session.user.id).then(async (userProfile) => {
-            if (userProfile) {
-              setProfile(userProfile);            }
-          });
+          // Load profile in background only if not already loaded for this user
+          if (profileRef.current?.id !== session.user.id) {
+            profileApi.getProfile(session.user.id).then((userProfile) => {
+              if (userProfile) {
+                setStableProfile(userProfile);
+              }
+            });
+          }
         } else {
           setLoading(false);
+          setAuthSettled(true);
         }
       } catch (error) {
         console.error('Auth initialization error:', error);
         setLoading(false);
+        setAuthSettled(true);
       }
     };
 
     if (!isAuth0Loading) {
       initAuth();
     }
-  }, [isAuth0Authenticated, auth0User, isAuth0Loading]);
+  }, [isAuth0Authenticated, auth0User?.sub, isAuth0Loading, setStableUser, setStableProfile, syncAuth0UserWithSupabase]);
 
-  // Listen to Supabase auth changes
+  // Listen to Supabase auth changes (preserve references on visibilitychange / token refresh)
   useEffect(() => {
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (session?.user && !isAuth0Authenticated) {
-        setUser(session.user);
-        setAuthProvider('supabase');
-        
-        // Initialize encryption for Supabase user in background (non-blocking)
-        profileApi.getProfile(session.user.id).then(async (userProfile) => {
-          if (userProfile) {
-            setProfile(userProfile);          }
-        });
-      } else if (!session?.user && !isAuth0Authenticated) {
-        setUser(null);
-        setProfile(null);
-        setAuthProvider(null);      }
+        const isSameSignedInUser = userRef.current?.id === session.user.id;
+        setStableUser(session.user);
+        setAuthProvider((prev) => (prev === 'supabase' ? prev : 'supabase'));
+        setLoading(false);
+        setAuthSettled(true);
+
+        // Avoid redundant profile fetch on focus-triggered TOKEN_REFRESHED / SIGNED_IN when same user is already loaded
+        const shouldFetchProfile =
+          !isSameSignedInUser ||
+          profileRef.current?.id !== session.user.id ||
+          event === 'USER_UPDATED';
+
+        if (shouldFetchProfile) {
+          profileApi.getProfile(session.user.id).then((userProfile) => {
+            if (userProfile) {
+              setStableProfile(userProfile);
+            }
+          });
+        }
+      } else if (!session?.user && !isAuth0Authenticated && !isAuth0Loading) {
+        setStableUser(null);
+        setStableProfile(null);
+        setAuthProvider(null);
+        setLoading(false);
+        setAuthSettled(true);
+      }
     });
 
     return () => {
       subscription.unsubscribe();
     };
-  }, [isAuth0Authenticated]);
+  }, [isAuth0Authenticated, isAuth0Loading, setStableUser, setStableProfile]);
 
-  const value: HybridAuthContextType = {
+  const effectiveLoading = authSettled ? false : (loading || isAuth0Loading);
+
+  const value: HybridAuthContextType = useMemo(() => ({
     user,
     profile,
-    loading: loading || isAuth0Loading,
+    loading: effectiveLoading,
     loginWithGoogle,
     loginWithApple,
     loginWithEmail,
@@ -438,7 +510,18 @@ export function HybridAuthProvider({ children }: { children: ReactNode }) {
     signOut,
     refreshProfile,
     authProvider,
-  };
+  }), [
+    user,
+    profile,
+    effectiveLoading,
+    loginWithGoogle,
+    loginWithApple,
+    loginWithEmail,
+    signUpWithEmail,
+    signOut,
+    refreshProfile,
+    authProvider,
+  ]);
 
   return (
     <HybridAuthContext.Provider value={value}>

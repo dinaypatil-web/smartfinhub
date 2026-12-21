@@ -88,15 +88,17 @@ export default function Transactions() {
 
 
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       loadData();
     }
-  }, [user]);
+  }, [user?.id]);
 
   const loadData = async () => {
     if (!user) return;
     
-    setLoading(true);
+    if (transactions.length === 0 && accounts.length === 0) {
+      setLoading(true);
+    }
     try {
       const [transactionsData, accountsData, categoriesData] = await Promise.all([
         transactionApi.getTransactions(user.id),

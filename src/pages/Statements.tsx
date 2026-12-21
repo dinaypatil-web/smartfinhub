@@ -70,10 +70,10 @@ export default function Statements() {
     holderName.trim() || profile?.email || profile?.phone || 'SmartFinHub Account Holder';
 
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       loadStatementData();
     }
-  }, [user]);
+  }, [user?.id]);
 
   useEffect(() => {
     const paramAccountId = searchParams.get('accountId');
@@ -90,7 +90,9 @@ export default function Statements() {
 
   const loadStatementData = async () => {
     if (!user) return;
-    setLoading(true);
+    if (accounts.length === 0) {
+      setLoading(true);
+    }
     try {
       const [accData, txData, loanPayData, catData] = await Promise.all([
         accountApi.getAccounts(user.id),

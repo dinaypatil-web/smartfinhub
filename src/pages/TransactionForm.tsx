@@ -429,10 +429,10 @@ export default function TransactionForm() {
   }, [chatMessages, chatStreamingText, isChatLoading, showAIChat]);
 
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       loadData();
     }
-  }, [user]);
+  }, [user?.id]);
 
   // Handle pre-fill from navigation state
   useEffect(() => {
@@ -547,7 +547,7 @@ export default function TransactionForm() {
     fetchAllAdvances();
     // Reset flag if accounts change (e.g., new card added)
     return () => setHasFetchedAdvances(false);
-  }, [user, accounts]);
+  }, [user?.id, accounts]);
 
   // When "Advance Balance" is selected as payment source, set advance consumed to amount
   useEffect(() => {
@@ -577,7 +577,7 @@ export default function TransactionForm() {
     } else {
       setBudgetInfo(null);
     }
-  }, [user, formData.category, formData.transaction_type, formData.transaction_date]);
+  }, [user?.id, formData.category, formData.transaction_type, formData.transaction_date]);
 
   // Load budget info for each split category dynamically
   useEffect(() => {
@@ -620,7 +620,7 @@ export default function TransactionForm() {
     };
 
     loadSplitBudgets();
-  }, [splitCategories, formData.transaction_date, user, formData.transaction_type, isSplitCategory]);
+  }, [splitCategories, formData.transaction_date, user?.id, formData.transaction_type, isSplitCategory]);
 
   // Reset split budgets when transaction date changes
   useEffect(() => {
@@ -739,7 +739,7 @@ export default function TransactionForm() {
     };
 
     calculateLoanSplit();
-  }, [formData.transaction_type, formData.to_account_id, formData.amount, formData.transaction_date, accounts, isManualBreakdown, id, user]);
+  }, [formData.transaction_type, formData.to_account_id, formData.amount, formData.transaction_date, accounts, isManualBreakdown, id, user?.id]);
 
   const loadBudgetInfo = async () => {
     if (!user || !formData.category || formData.transaction_type !== 'expense') return;

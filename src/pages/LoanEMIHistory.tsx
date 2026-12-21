@@ -44,7 +44,7 @@ export default function LoanEMIHistory() {
     };
 
     fetchData();
-  }, [user]);
+  }, [user?.id]);
 
   useEffect(() => {
     const fetchPayments = async () => {
@@ -62,7 +62,7 @@ export default function LoanEMIHistory() {
     };
 
     fetchPayments();
-  }, [selectedAccountId, user]);
+  }, [selectedAccountId, user?.id]);
 
   const handleDeletePayment = async (paymentId: string) => {
     if (!window.confirm('Are you sure you want to delete this payment record? This will not delete the associated transaction if any.')) {

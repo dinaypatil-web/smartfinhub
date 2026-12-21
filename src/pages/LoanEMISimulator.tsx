@@ -157,7 +157,7 @@ export default function LoanEMISimulator() {
       }
     };
     fetchAccounts();
-  }, [user]);
+  }, [user?.id]);
 
   // Fetch actual payments when selected account changes
   useEffect(() => {

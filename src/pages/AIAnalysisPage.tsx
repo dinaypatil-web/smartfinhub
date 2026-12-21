@@ -28,10 +28,10 @@ export default function AIAnalysisPage() {
   });
 
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       loadFinancialSummary();
     }
-  }, [user]);
+  }, [user?.id]);
 
   const loadFinancialSummary = async () => {
     if (!user) return;

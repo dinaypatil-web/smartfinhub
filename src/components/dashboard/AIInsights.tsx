@@ -277,13 +277,13 @@ export default function AIInsights() {
   const [loadingQuickInsight, setLoadingQuickInsight] = useState(false);
 
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       setLoadingQuickInsight(true);
       getQuickInsight()
         .then(setQuickInsight)
         .finally(() => setLoadingQuickInsight(false));
     }
-  }, [user]);
+  }, [user?.id]);
 
   return (
     <Card className="border border-border/70 shadow-card bg-card animate-slide-up animate-stagger-2">

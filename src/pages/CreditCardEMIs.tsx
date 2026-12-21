@@ -98,7 +98,9 @@ export default function CreditCardEMIs() {
     if (!user?.id) return;
     
     try {
-      setLoading(true);
+      if (creditCards.length === 0) {
+        setLoading(true);
+      }
       
       const [accountsData, emisData, statementLinesData, allocationsData] = await Promise.all([
         accountApi.getAccounts(user.id),
@@ -188,7 +190,7 @@ export default function CreditCardEMIs() {
 
   useEffect(() => {
     loadData();
-  }, [user]);
+  }, [user?.id]);
 
   // Handle manual addition to statement
   const handleAddToStatement = async (emiId: string, statementMonth: string, virtualId: string) => {

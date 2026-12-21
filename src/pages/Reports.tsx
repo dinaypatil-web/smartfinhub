@@ -74,10 +74,10 @@ export default function Reports() {
   const currency = profile?.default_currency || 'INR';
 
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       loadData();
     }
-  }, [user]);
+  }, [user?.id]);
 
   useEffect(() => {
     // Auto-select first credit card when accounts load
@@ -126,7 +126,9 @@ export default function Reports() {
   const loadData = async () => {
     if (!user) return;
 
-    setLoading(true);
+    if (transactions.length === 0 && accounts.length === 0) {
+      setLoading(true);
+    }
     try {
       const [transactionsData, accountsData, categoriesData] = await Promise.all([
         transactionApi.getTransactions(user.id),

@@ -252,7 +252,7 @@ export default function VoiceTransactPage() {
         currency: prev.currency === 'INR' && profile.default_currency ? profile.default_currency : prev.currency
       }));
     }
-  }, [profile]);
+  }, [profile?.id, profile?.default_country, profile?.default_currency]);
 
   const [draftBudget, setDraftBudget] = useState<DraftBudget>({
     month: null,
@@ -278,10 +278,10 @@ export default function VoiceTransactPage() {
 
   // Load lists on mount
   useEffect(() => {
-    if (user) {
+    if (user?.id) {
       loadData();
     }
-  }, [user]);
+  }, [user?.id]);
 
   const loadData = async () => {
     if (!user) return;
