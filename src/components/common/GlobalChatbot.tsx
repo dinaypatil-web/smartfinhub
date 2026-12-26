@@ -45,7 +45,9 @@ interface DraftTransaction {
 }
 
 interface DraftAccount {
-  account_type: 'cash' | 'bank' | 'credit_card' | 'loan' | null;
+  account_type: 'cash' | 'bank' | 'credit_card' | 'pay_later' | 'loan' | null;
+  creditor_type?: 'secured' | 'unsecured' | null;
+  collateral_details?: string | null;
   account_name: string | null;
   balance: number | null;
   currency: string | null;
@@ -581,6 +583,8 @@ export default function GlobalChatbot() {
             setCurrentMissingOptions(null);
             const updatedAccount: DraftAccount = {
               account_type: ext.account_type || draftAccount.account_type,
+              creditor_type: ext.creditor_type || draftAccount.creditor_type || null,
+              collateral_details: ext.collateral_details || draftAccount.collateral_details || null,
               account_name: ext.account_name || draftAccount.account_name,
               balance: ext.balance !== undefined && ext.balance !== null ? ext.balance : draftAccount.balance,
               currency: ext.currency || draftAccount.currency || 'INR',
@@ -1123,7 +1127,19 @@ export default function GlobalChatbot() {
         loan_tenure_months: draftAccount.loan_tenure_months || null,
         loan_start_date: draftAccount.account_type === 'loan' ? draftAccount.loan_start_date : null,
         current_interest_rate: draftAccount.current_interest_rate || null,
-        due_date: draftAccount.account_type === 'loan' ? Number(draftAccount.due_date) : null,
+        due_date:
+          draftAccount.account_type === 'loan' || draftAccount.account_type === 'pay_later'
+            ? (draftAccount.due_date ? Number(draftAccount.due_date) : null)
+            : null,
+        creditor_type:
+          draftAccount.account_type === 'pay_later' || draftAccount.account_type === 'loan'
+            ? (draftAccount.creditor_type || 'unsecured')
+            : null,
+        collateral_details:
+          (draftAccount.account_type === 'pay_later' || draftAccount.account_type === 'loan') &&
+          draftAccount.creditor_type === 'secured'
+            ? (draftAccount.collateral_details || null)
+            : null,
         statement_day: draftAccount.account_type === 'credit_card' ? (draftAccount.statement_day ? Number(draftAccount.statement_day) : null) : null,
         due_day: draftAccount.account_type === 'credit_card' ? (draftAccount.due_day ? Number(draftAccount.due_day) : null) : null
       };

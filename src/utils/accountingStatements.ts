@@ -290,7 +290,10 @@ export function getPresetDateRange(
   }
 }
 
-export function classifyAccount(accountType: AccountType): AccountClassification {
+export function classifyAccount(
+  accountType: AccountType,
+  creditorType?: 'secured' | 'unsecured' | null
+): AccountClassification {
   switch (accountType) {
     case 'cash':
       return {
@@ -318,14 +321,24 @@ export function classifyAccount(accountType: AccountType): AccountClassification
         category: 'Liability',
         subCategory: 'Current Liability',
         normalBalance: 'Cr',
-        standardLabel: 'Trade & Pay-Later Payables (Ind AS 1 / IAS 1)',
+        standardLabel:
+          creditorType === 'secured'
+            ? 'Secured Creditor / Trade Payable (Ind AS 1 / Schedule III)'
+            : creditorType === 'unsecured'
+              ? 'Unsecured Creditor / Trade Payable (Ind AS 1)'
+              : 'Creditor, Trade & Pay-Later Payables (Ind AS 1 / IAS 1)',
       };
     case 'loan':
       return {
         category: 'Liability',
         subCategory: 'Non-Current Liability',
         normalBalance: 'Cr',
-        standardLabel: 'Term Loan Borrowing (Ind AS 1 / IAS 1)',
+        standardLabel:
+          creditorType === 'secured'
+            ? 'Secured Term Loan Borrowing (Ind AS 1 / Schedule III)'
+            : creditorType === 'unsecured'
+              ? 'Unsecured Term Loan Borrowing (Ind AS 1)'
+              : 'Term Loan Borrowing (Ind AS 1 / IAS 1)',
       };
   }
 }
@@ -413,7 +426,7 @@ export function getSignedDatabaseDelta(
         return { delta: d };
       }
       case 'credit_card_repayment':
-        return { delta: isTo ? -amt : 0 };
+        return { delta: isTo ? -amt : isFrom ? amt : 0 };
       case 'income':
         // Refunds/credits reduce card liability if routed to card
         return { delta: isTo ? -amt : 0 };
@@ -526,7 +539,7 @@ export function generateAccountStatement(params: {
   const endNorm = normalizeDateStr(endDate);
   const accountMap = new Map(allAccounts.map((a) => [a.id, a]));
   const txIdMap = buildLoanPaymentMap(loanEMIPayments);
-  const classification = classifyAccount(account.account_type);
+  const classification = classifyAccount(account.account_type, account.creditor_type);
 
   // Filter all transactions touching this account
   const accountTxs = transactions
@@ -768,11 +781,16 @@ export function generateConsolidatedStatements(params: {
         });
       }
     } else if (acc.account_type === 'credit_card' || acc.account_type === 'pay_later') {
+      const securityTag =
+        acc.account_type === 'pay_later' && acc.creditor_type
+          ? `[${acc.creditor_type === 'secured' ? 'Secured' : 'Unsecured'}${acc.collateral_details ? `: ${acc.collateral_details}` : ''}] `
+          : '';
+      const instLabel = `${securityTag}${acc.institution_name || (acc.account_type === 'pay_later' ? 'Creditor / Pay Later' : 'Card Issuer')}`;
       if (rawClose >= 0) {
         currentLiabilities.push({
           accountId: acc.id,
           accountName: acc.account_name,
-          institutionName: acc.institution_name || (acc.account_type === 'pay_later' ? 'Pay Later / Vendor' : 'Card Issuer'),
+          institutionName: instLabel,
           maskedNumber,
           accountType: acc.account_type,
           currency: acc.currency,
@@ -783,7 +801,7 @@ export function generateConsolidatedStatements(params: {
         currentAssets.push({
           accountId: acc.id,
           accountName: `${acc.account_name} (Advance Credit)`,
-          institutionName: acc.institution_name || (acc.account_type === 'pay_later' ? 'Pay Later / Vendor' : 'Card Issuer'),
+          institutionName: instLabel,
           maskedNumber,
           accountType: acc.account_type,
           currency: acc.currency,
@@ -791,11 +809,15 @@ export function generateConsolidatedStatements(params: {
         });
       }
     } else if (acc.account_type === 'loan') {
+      const loanSecurityTag = acc.creditor_type
+        ? `[${acc.creditor_type === 'secured' ? 'Secured' : 'Unsecured'}${acc.collateral_details ? `: ${acc.collateral_details}` : ''}] `
+        : '';
+      const loanInstLabel = `${loanSecurityTag}${acc.institution_name || 'Lender'}`;
       if (rawClose >= 0) {
         nonCurrentLiabilities.push({
           accountId: acc.id,
           accountName: acc.account_name,
-          institutionName: acc.institution_name || 'Lender',
+          institutionName: loanInstLabel,
           maskedNumber,
           accountType: acc.account_type,
           currency: acc.currency,
@@ -805,7 +827,7 @@ export function generateConsolidatedStatements(params: {
         currentAssets.push({
           accountId: acc.id,
           accountName: `${acc.account_name} (Overpaid)`,
-          institutionName: acc.institution_name || 'Lender',
+          institutionName: loanInstLabel,
           maskedNumber,
           accountType: acc.account_type,
           currency: acc.currency,
@@ -876,10 +898,14 @@ export function generateConsolidatedStatements(params: {
         financeCostInterest = round2(financeCostInterest + (Number(payment.interest_component) || 0));
       }
     } else if (tx.transaction_type === 'interest_charge') {
-      // Only recognize as separate finance cost if NOT already captured in an EMI payment for the same month
-      const loanAcc = accounts.find((a) => a.id === tx.to_account_id);
-      if (loanAcc) {
-        const { delta } = getSignedDatabaseDelta(loanAcc, tx, loanEMIPayments, txIdMap, transactions);
+      // Bank/Cash interest earned is income; Loan/Card/Creditor interest charged is finance cost
+      const targetAcc = accounts.find((a) => a.id === tx.to_account_id);
+      if (targetAcc && (targetAcc.account_type === 'bank' || targetAcc.account_type === 'cash')) {
+        const head = 'Interest Income';
+        const prev = incomeMap.get(head) || { amount: 0, count: 0 };
+        incomeMap.set(head, { amount: round2(prev.amount + amt), count: prev.count + 1 });
+      } else if (targetAcc) {
+        const { delta } = getSignedDatabaseDelta(targetAcc, tx, loanEMIPayments, txIdMap, transactions);
         if (delta > 0) {
           financeCostInterest = round2(financeCostInterest + delta);
         }
@@ -1175,9 +1201,15 @@ export function generateConsolidatedStatements(params: {
       case 'transfer':
         if (fromIsCashBank && toIsCashBank) {
           internalContraTransfers = round2(internalContraTransfers + amt);
-        } else if ((fromType === 'credit_card' || fromType === 'pay_later') && toIsCashBank) {
+        } else if (
+          (fromType === 'credit_card' || fromType === 'pay_later' || fromType === 'loan') &&
+          toIsCashBank
+        ) {
           creditCardCashAdvances = round2(creditCardCashAdvances + amt);
-        } else if (fromIsCashBank && (toType === 'credit_card' || toType === 'pay_later')) {
+        } else if (
+          fromIsCashBank &&
+          (toType === 'credit_card' || toType === 'pay_later' || toType === 'loan')
+        ) {
           creditCardRepayments = round2(creditCardRepayments + amt);
         } else if (fromIsCashBank && !toIsCashBank) {
           cashPaidForExpenses = round2(cashPaidForExpenses + amt);

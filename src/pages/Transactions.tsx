@@ -654,7 +654,7 @@ export default function Transactions() {
               className="cursor-pointer px-3 py-1.5 text-xs font-medium hover:bg-muted transition-all"
               onClick={() => setFilterType('credit_card_repayment')}
             >
-              Credit Card Repayments
+              Card / Creditor Repayments
             </Badge>
             <Badge
               variant={filterMode === 'credit' ? 'default' : 'outline'}
@@ -770,8 +770,8 @@ export default function Transactions() {
                       <SelectItem value="transfer">Transfer</SelectItem>
                       <SelectItem value="withdrawal">Withdrawal</SelectItem>
                       <SelectItem value="loan_payment">Loan Payment</SelectItem>
-                      <SelectItem value="credit_card_repayment">Credit Card Repayment</SelectItem>
-                      <SelectItem value="interest_charge">Interest Charge</SelectItem>
+                      <SelectItem value="credit_card_repayment">Card / Creditor Repayment</SelectItem>
+                      <SelectItem value="interest_charge">Interest / Finance Charge</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>

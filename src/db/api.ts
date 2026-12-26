@@ -48,6 +48,57 @@ function isRevolvingCreditType(type?: string | null): boolean {
   return type === 'credit_card' || type === 'pay_later';
 }
 
+function isLiabilityAccountType(type?: string | null): boolean {
+  return type === 'credit_card' || type === 'pay_later' || type === 'loan';
+}
+
+const LOCAL_CREDITOR_META_KEY = 'smartfinhub_account_creditor_meta';
+
+interface CreditorMeta {
+  creditor_type?: 'secured' | 'unsecured' | null;
+  collateral_details?: string | null;
+}
+
+function readAllCreditorMeta(): Record<string, CreditorMeta> {
+  try {
+    const raw = localStorage.getItem(LOCAL_CREDITOR_META_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveCreditorMeta(accountId: string, meta: CreditorMeta): void {
+  try {
+    const all = readAllCreditorMeta();
+    all[accountId] = meta;
+    localStorage.setItem(LOCAL_CREDITOR_META_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function deleteCreditorMeta(accountId: string): void {
+  try {
+    const all = readAllCreditorMeta();
+    if (accountId in all) {
+      delete all[accountId];
+      localStorage.setItem(LOCAL_CREDITOR_META_KEY, JSON.stringify(all));
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+function mergeAccountCreditorMeta(account: Account): Account {
+  const local = readAllCreditorMeta()[account.id];
+  return {
+    ...account,
+    creditor_type: (account as any).creditor_type ?? local?.creditor_type ?? null,
+    collateral_details: (account as any).collateral_details ?? local?.collateral_details ?? null,
+  };
+}
+
 function getLocalBillProvisionsKey(userId: string, year: number, month: number): string {
   return `smartfinhub_bill_provisions_${userId}_${year}_${month}`;
 }
@@ -152,7 +203,7 @@ export const accountApi = {
       .order('created_at', { ascending: false });
 
     if (error) throw error;
-    return Array.isArray(data) ? data : [];
+    return (Array.isArray(data) ? data : []).map(mergeAccountCreditorMeta);
   },
 
   async getAccountById(accountId: string): Promise<Account | null> {
@@ -163,7 +214,7 @@ export const accountApi = {
       .maybeSingle();
 
     if (error) throw error;
-    return data;
+    return data ? mergeAccountCreditorMeta(data) : null;
   },
 
   async getAccountWithInterestHistory(accountId: string): Promise<AccountWithInterestHistory | null> {
@@ -185,47 +236,93 @@ export const accountApi = {
     if (historyError) throw historyError;
 
     return {
-      ...account,
+      ...mergeAccountCreditorMeta(account),
       interest_history: Array.isArray(history) ? history : []
     };
   },
 
   async createAccount(account: Omit<Account, 'id' | 'created_at' | 'updated_at'>): Promise<Account> {
+    const { creditor_type, collateral_details, ...dbSafeFields } = account as any;
     const accountData = {
-      ...account,
+      ...dbSafeFields,
       balance: account.balance || 0,
       currency: account.currency || 'INR'
     };
 
-    const { data, error } = await supabase
+    const fullPayload = {
+      ...accountData,
+      ...(creditor_type !== undefined ? { creditor_type } : {}),
+      ...(collateral_details !== undefined ? { collateral_details } : {}),
+    };
+
+    let res = await supabase
       .from('accounts')
-      .insert(accountData)
+      .insert(fullPayload)
       .select()
       .maybeSingle();
 
-    if (error) throw error;
-    if (!data) throw new Error('Failed to create account');
+    if (res.error && /(creditor_type|collateral_details|schema cache)/i.test(res.error.message || '')) {
+      res = await supabase
+        .from('accounts')
+        .insert(accountData)
+        .select()
+        .maybeSingle();
+    }
 
-    return data;
+    if (res.error) throw res.error;
+    if (!res.data) throw new Error('Failed to create account');
+
+    if (creditor_type !== undefined || collateral_details !== undefined) {
+      saveCreditorMeta(res.data.id, {
+        creditor_type: creditor_type ?? null,
+        collateral_details: collateral_details ?? null,
+      });
+    }
+
+    return mergeAccountCreditorMeta(res.data);
   },
 
   async updateAccount(accountId: string, updates: Partial<Account>): Promise<Account> {
-    const updateData = {
-      ...updates,
+    const { creditor_type, collateral_details, ...dbSafeUpdates } = updates as any;
+    const baseUpdateData = {
+      ...dbSafeUpdates,
       updated_at: new Date().toISOString()
     };
 
-    const { data, error } = await supabase
+    const fullUpdateData = {
+      ...baseUpdateData,
+      ...(creditor_type !== undefined ? { creditor_type } : {}),
+      ...(collateral_details !== undefined ? { collateral_details } : {}),
+    };
+
+    let res = await supabase
       .from('accounts')
-      .update(updateData)
+      .update(fullUpdateData)
       .eq('id', accountId)
       .select()
       .maybeSingle();
 
-    if (error) throw error;
-    if (!data) throw new Error('Account not found');
+    if (res.error && /(creditor_type|collateral_details|schema cache)/i.test(res.error.message || '')) {
+      res = await supabase
+        .from('accounts')
+        .update(baseUpdateData)
+        .eq('id', accountId)
+        .select()
+        .maybeSingle();
+    }
 
-    return data;
+    if (res.error) throw res.error;
+    if (!res.data) throw new Error('Account not found');
+
+    if (creditor_type !== undefined || collateral_details !== undefined) {
+      const existing = readAllCreditorMeta()[accountId] || {};
+      saveCreditorMeta(accountId, {
+        creditor_type: creditor_type !== undefined ? creditor_type : existing.creditor_type ?? null,
+        collateral_details: collateral_details !== undefined ? collateral_details : existing.collateral_details ?? null,
+      });
+    }
+
+    return mergeAccountCreditorMeta(res.data);
   },
 
   async deleteAccount(accountId: string): Promise<void> {
@@ -235,6 +332,7 @@ export const accountApi = {
       .eq('id', accountId);
 
     if (error) throw error;
+    deleteCreditorMeta(accountId);
   },
 
   async getFinancialSummary(userId: string): Promise<FinancialSummary> {
@@ -269,6 +367,11 @@ export const accountApi = {
     );
     const total_liabilities = current_liabilities + loan_liabilities;
 
+    const secured_liabilities = [...payLaterAccounts, ...loanAccounts]
+      .filter(acc => acc.creditor_type === 'secured')
+      .reduce((sum, acc) => sum + Math.max(0, Number(acc.balance)), 0);
+    const unsecured_liabilities = Math.max(0, total_liabilities - secured_liabilities);
+
     const liquid_assets = total_assets;
     const working_capital = total_assets + credit_advance_surplus - current_liabilities;
     const net_worth = total_assets + credit_advance_surplus - total_liabilities;
@@ -279,6 +382,8 @@ export const accountApi = {
       current_liabilities,
       pay_later_liabilities,
       loan_liabilities,
+      secured_liabilities,
+      unsecured_liabilities,
       credit_advance_surplus,
       net_worth,
       liquid_assets,
@@ -811,7 +916,7 @@ export const transactionApi = {
         if (diff !== 0) {
           if (newTransaction.from_account_id) {
             const fromAccount = await accountApi.getAccountById(newTransaction.from_account_id);
-            if (isRevolvingCreditType(fromAccount?.account_type)) {
+            if (isLiabilityAccountType(fromAccount?.account_type)) {
               await this.adjustBalance(newTransaction.from_account_id, diff);
             } else {
               await this.adjustBalance(newTransaction.from_account_id, -diff);
@@ -819,7 +924,7 @@ export const transactionApi = {
           }
           if (newTransaction.to_account_id) {
             const toAccount = await accountApi.getAccountById(newTransaction.to_account_id);
-            if (isRevolvingCreditType(toAccount?.account_type)) {
+            if (isLiabilityAccountType(toAccount?.account_type)) {
               await this.adjustBalance(newTransaction.to_account_id, -diff);
             } else {
               await this.adjustBalance(newTransaction.to_account_id, diff);
@@ -893,11 +998,22 @@ export const transactionApi = {
 
         if (diff !== 0) {
           if (newTransaction.from_account_id) {
-            await this.adjustBalance(newTransaction.from_account_id, -diff);
+            const fromAcc = await accountApi.getAccountById(newTransaction.from_account_id);
+            if (isRevolvingCreditType(fromAcc?.account_type)) {
+              await this.adjustBalance(newTransaction.from_account_id, diff);
+            } else {
+              await this.adjustBalance(newTransaction.from_account_id, -diff);
+            }
           }
           if (newTransaction.to_account_id) {
             await this.adjustBalance(newTransaction.to_account_id, -diff);
           }
+        }
+        break;
+
+      case 'interest_charge':
+        if (newTransaction.to_account_id && diff !== 0) {
+          await this.adjustBalance(newTransaction.to_account_id, diff);
         }
         break;
     }
@@ -950,8 +1066,8 @@ export const transactionApi = {
       case 'transfer':
         if (transaction.from_account_id) {
           const fromAccount = await accountApi.getAccountById(transaction.from_account_id);
-          if (isRevolvingCreditType(fromAccount?.account_type)) {
-            // Credit card / Pay-Later: transfer from account increases balance (debt)
+          if (isLiabilityAccountType(fromAccount?.account_type)) {
+            // Credit card / Creditor / Loan: transfer from liability increases balance (debt/borrowing)
             await this.adjustBalance(transaction.from_account_id, amount);
           } else {
             // Bank/Cash account: transfer decreases balance
@@ -960,8 +1076,8 @@ export const transactionApi = {
         }
         if (transaction.to_account_id) {
           const toAccount = await accountApi.getAccountById(transaction.to_account_id);
-          if (isRevolvingCreditType(toAccount?.account_type)) {
-            // Credit card / Pay-Later: transfer to account decreases balance (payment/reduces debt)
+          if (isLiabilityAccountType(toAccount?.account_type)) {
+            // Credit card / Creditor / Loan: transfer to liability decreases balance (repayment)
             await this.adjustBalance(transaction.to_account_id, -amount);
           } else {
             // Bank/Cash account: transfer increases balance
@@ -993,13 +1109,24 @@ export const transactionApi = {
         break;
 
       case 'credit_card_repayment':
-        // FROM account (bank/cash): decrease balance
+        // FROM account (bank/cash decreases; credit card funding another creditor increases card debt)
         if (transaction.from_account_id) {
-          await this.adjustBalance(transaction.from_account_id, -amount);
+          const fromAcc = await accountApi.getAccountById(transaction.from_account_id);
+          if (isRevolvingCreditType(fromAcc?.account_type)) {
+            await this.adjustBalance(transaction.from_account_id, amount);
+          } else {
+            await this.adjustBalance(transaction.from_account_id, -amount);
+          }
         }
-        // TO account (credit card): decrease balance (reduce liability)
+        // TO account (credit card / creditor): decrease balance (reduce liability)
         if (transaction.to_account_id) {
           await this.adjustBalance(transaction.to_account_id, -amount);
+        }
+        break;
+
+      case 'interest_charge':
+        if (transaction.to_account_id) {
+          await this.adjustBalance(transaction.to_account_id, amount);
         }
         break;
     }
@@ -1049,8 +1176,8 @@ export const transactionApi = {
       case 'transfer':
         if (transaction.from_account_id) {
           const fromAccount = await accountApi.getAccountById(transaction.from_account_id);
-          if (isRevolvingCreditType(fromAccount?.account_type)) {
-            // Credit card / Pay-Later: reverse transfer from account decreases balance (debt)
+          if (isLiabilityAccountType(fromAccount?.account_type)) {
+            // Credit card / Creditor / Loan: reverse transfer from liability decreases balance (debt)
             await this.adjustBalance(transaction.from_account_id, -amount);
           } else {
             // Bank/Cash account: reverse transfer increases balance
@@ -1059,8 +1186,8 @@ export const transactionApi = {
         }
         if (transaction.to_account_id) {
           const toAccount = await accountApi.getAccountById(transaction.to_account_id);
-          if (isRevolvingCreditType(toAccount?.account_type)) {
-            // Credit card / Pay-Later: reverse transfer to account increases balance (reverse payment)
+          if (isLiabilityAccountType(toAccount?.account_type)) {
+            // Credit card / Creditor / Loan: reverse transfer to liability increases balance (reverse payment)
             await this.adjustBalance(transaction.to_account_id, amount);
           } else {
             // Bank/Cash account: reverse transfer decreases balance
@@ -1090,16 +1217,27 @@ export const transactionApi = {
         break;
 
       case 'credit_card_repayment':
-        // Reverse: FROM account (bank/cash): increase balance
+        // Reverse: FROM account
         if (transaction.from_account_id) {
-          await this.adjustBalance(transaction.from_account_id, amount);
+          const fromAcc = await accountApi.getAccountById(transaction.from_account_id);
+          if (isRevolvingCreditType(fromAcc?.account_type)) {
+            await this.adjustBalance(transaction.from_account_id, -amount);
+          } else {
+            await this.adjustBalance(transaction.from_account_id, amount);
+          }
         }
-        // Reverse: TO account (credit card): increase balance (restore liability)
+        // Reverse: TO account (credit card / creditor): increase balance (restore liability)
         if (transaction.to_account_id) {
           await this.adjustBalance(transaction.to_account_id, amount);
 
           // REVERSAL: Reverse the effects of the credit card repayment (statement lines, EMI installments, advance balance)
           await creditCardStatementApi.reverseRepayment(transaction.id);
+        }
+        break;
+
+      case 'interest_charge':
+        if (transaction.to_account_id) {
+          await this.adjustBalance(transaction.to_account_id, -amount);
         }
         break;
     }

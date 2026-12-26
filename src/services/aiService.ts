@@ -1186,7 +1186,9 @@ export interface SmartChatbotResult {
     bank_charges?: number | null;
 
     // For account
-    account_type?: 'cash' | 'bank' | 'credit_card' | 'loan' | null;
+    account_type?: 'cash' | 'bank' | 'credit_card' | 'pay_later' | 'loan' | null;
+    creditor_type?: 'secured' | 'unsecured' | null;
+    collateral_details?: string | null;
     account_name?: string | null;
     balance?: number | null;
     currency?: string | null;
@@ -1263,6 +1265,7 @@ function resolveAccountFromText(
     { keys: ['canara'], type: 'canara' },
     { keys: ['cash', 'wallet', 'pocket', 'petty'], type: 'cash' },
     { keys: ['credit card', 'creditcard', 'cc'], type: 'credit_card' },
+    { keys: ['creditor', 'pay later', 'paylater', 'bnpl', 'vendor', 'supplier', 'simpl', 'lazypay'], type: 'pay_later' },
   ];
 
   for (const bk of bankKeywords) {
@@ -1270,11 +1273,11 @@ function resolveAccountFromText(
       if (bk.type === 'cash') {
         const cashAcc = accounts.find(a => a.account_type === 'cash');
         if (cashAcc) return cashAcc.id;
-      } else if (bk.type === 'credit_card') {
-        const matchedCC = accounts.find(a => a.account_type === 'credit_card' && bk.keys.some(k => a.account_name.toLowerCase().includes(k)));
-        if (matchedCC) return matchedCC.id;
-        const anyCC = accounts.find(a => a.account_type === 'credit_card');
-        if (anyCC) return anyCC.id;
+      } else if (bk.type === 'credit_card' || bk.type === 'pay_later') {
+        const matchedAcc = accounts.find(a => a.account_type === bk.type && bk.keys.some(k => a.account_name.toLowerCase().includes(k)));
+        if (matchedAcc) return matchedAcc.id;
+        const anyAcc = accounts.find(a => a.account_type === bk.type);
+        if (anyAcc) return anyAcc.id;
       } else {
         const matched = accounts.find(a => a.account_name.toLowerCase().includes(bk.type));
         if (matched) return matched.id;
@@ -1972,7 +1975,7 @@ export function tryLocalHeuristicFallback(
     const isLearnedAcc = !explicitAccId && Boolean(learnedAccId);
 
     // 1. Check if Paying Account is missing (Expense with multiple accounts, no explicit mention, and no learned account)
-    const eligibleExpenseAccounts = accounts.filter(a => ['bank', 'cash', 'credit_card'].includes(a.account_type));
+    const eligibleExpenseAccounts = accounts.filter(a => ['bank', 'cash', 'credit_card', 'pay_later'].includes(a.account_type));
     if (isSingleExpense && !explicitAccId && !isLearnedAcc && eligibleExpenseAccounts.length > 1) {
       const missingOpts = generateMissingFieldOptions('from_account_id', accounts, categories, single);
       const reply = `I've prepared an expense of ₹${single.amount.toLocaleString('en-IN')} for **${single.description || single.category}** on ${single.transaction_date}. Which account was used for this payment?`;
@@ -2120,13 +2123,13 @@ export async function parseSmartChatbotCommand(
     RULES FOR DETECTING INTENTS & REQUIRED FIELDS:
     
     1. intent: "transaction"
-       - Triggered if the user wants to record spent money, salary received, transfer funds, cash withdrawal, credit card bill repayment, or loan payment.
+       - Triggered if the user wants to record spent money, credit purchases from a creditor/vendor, salary received, transfer funds, cash borrowing from a creditor, cash withdrawal, credit card / creditor repayment, interest charges, or loan payment.
        - Required fields: "transaction_type", "amount" (positive number), "description".
        - Specific required fields by type:
-         - expense: from_account_id (matched from accounts), category (matched from categories).
+         - expense: from_account_id (matched from accounts — including cash, bank, credit_card, or pay_later creditor), category (matched from categories).
          - income: to_account_id (matched from accounts), income_category (salaries/allowances/family_income/others).
-         - transfer / withdrawal / loan_payment / credit_card_repayment: both from_account_id and to_account_id.
-         - interest_charge: to_account_id.
+         - transfer / withdrawal / loan_payment / credit_card_repayment: both from_account_id and to_account_id (use "transfer" for borrowing/drawdown from a pay_later/loan creditor into bank/cash, and "credit_card_repayment" for paying/settling a credit_card or pay_later creditor).
+         - interest_charge: to_account_id (creditor, loan, or card charged interest/late fees).
        - Summarize "description" into a clean, concise merchant or item title (e.g. "Groceries", "Starbucks - Coffee", "Petrol", "ATM Cash Withdrawal", "Dinner at Barbeque Nation", "Jio Mobile Recharge"). NEVER copy raw conversational sentences like "spent 500 on groceries yesterday with sbi" or command phrasing like "add expense of 500 for groceries" into the description!
         - Extract "transaction_date" accurately in "YYYY-MM-DD" format from natural language expressions (e.g. "yesterday", "on 15th", "on 15", "15 Nov", "last Sunday", "3 days ago"). If no date is mentioned, use today's date (${currentDate}).
         - MULTI-TRANSACTION BATCH POSTING RULES:
@@ -2152,7 +2155,8 @@ export async function parseSmartChatbotCommand(
          - cash: "account_type", "account_name".
          - bank: "account_type", "account_name", "country", "currency", "institution_name".
          - credit_card: "account_type", "account_name", "country", "currency", "institution_name", "credit_limit", "statement_day", "due_day".
-         - loan: "account_type", "account_name", "country", "currency", "institution_name", "loan_principal", "loan_tenure_months", "current_interest_rate", "loan_start_date", "due_date".
+         - pay_later (Creditor / Vendor / BNPL): "account_type", "account_name", "country", "currency", "institution_name", optional "creditor_type" ("secured" | "unsecured"), "collateral_details", "credit_limit", "due_date".
+         - loan: "account_type", "account_name", "country", "currency", "institution_name", "loan_principal", "loan_tenure_months", "current_interest_rate", "loan_start_date", "due_date", optional "creditor_type" ("secured" | "unsecured"), "collateral_details".
        
     3. intent: "budget"
        - Triggered if the user wants to set a monthly budget or category budget.
@@ -2191,7 +2195,9 @@ export async function parseSmartChatbotCommand(
         "emi_months": number | null,
         "bank_charges": number | null,
         
-        "account_type": "cash" | "bank" | "credit_card" | "loan" | null,
+        "account_type": "cash" | "bank" | "credit_card" | "pay_later" | "loan" | null,
+        "creditor_type": "secured" | "unsecured" | null,
+        "collateral_details": string | null,
         "account_name": string | null,
         "balance": number | null,
         "currency": string | null,

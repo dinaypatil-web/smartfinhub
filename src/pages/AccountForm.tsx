@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useHybridAuth as useAuth } from '@/contexts/HybridAuthContext';
 import { accountApi, interestRateApi, loanEMIPaymentApi, bankLinksApi, userCustomBankLinksApi } from '@/db/api';
-import type { AccountType, InterestRateType, LoanEMIPayment } from '@/types/types';
+import type { AccountType, CreditorSecurityType, InterestRateType, LoanEMIPayment } from '@/types/types';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -45,6 +45,8 @@ export default function AccountForm() {
     statement_day: '',
     due_day: '',
     credit_limit: '',
+    creditor_type: 'unsecured' as CreditorSecurityType,
+    collateral_details: '',
     web_url: '',
     ios_app_url: '',
     android_app_url: '',
@@ -175,6 +177,8 @@ export default function AccountForm() {
           statement_day: account.statement_day?.toString() || '',
           due_day: account.due_day?.toString() || '',
           credit_limit: account.credit_limit?.toString() || '',
+          creditor_type: account.creditor_type || 'unsecured',
+          collateral_details: account.collateral_details || '',
           web_url: customWebUrl,
           ios_app_url: customIosAppUrl,
           android_app_url: customAndroidAppUrl,
@@ -241,6 +245,14 @@ export default function AccountForm() {
         credit_limit:
           (formData.account_type === 'credit_card' || formData.account_type === 'pay_later') && formData.credit_limit
             ? parseFloat(formData.credit_limit)
+            : null,
+        creditor_type:
+          formData.account_type === 'pay_later' || formData.account_type === 'loan'
+            ? formData.creditor_type
+            : null,
+        collateral_details:
+          (formData.account_type === 'pay_later' || formData.account_type === 'loan') && formData.creditor_type === 'secured'
+            ? formData.collateral_details.trim() || null
             : null,
       };
 
@@ -363,7 +375,12 @@ export default function AccountForm() {
               <Label htmlFor="account_type">Account Type *</Label>
               <Select
                 value={formData.account_type}
-                onValueChange={(value: AccountType) => setFormData({ ...formData, account_type: value })}
+                onValueChange={(value: AccountType) => {
+                  setFormData({ ...formData, account_type: value });
+                  if (value === 'pay_later') {
+                    setManualEntry(true);
+                  }
+                }}
                 disabled={!!id}
               >
                 <SelectTrigger>
@@ -373,7 +390,7 @@ export default function AccountForm() {
                   <SelectItem value="cash">Cash</SelectItem>
                   <SelectItem value="bank">Bank Account</SelectItem>
                   <SelectItem value="credit_card">Credit Card</SelectItem>
-                  <SelectItem value="pay_later">Pay Later / Vendor Credit</SelectItem>
+                  <SelectItem value="pay_later">Creditor / Pay Later (Secured / Unsecured)</SelectItem>
                   <SelectItem value="loan">Loan Account</SelectItem>
                 </SelectContent>
               </Select>
@@ -432,8 +449,12 @@ export default function AccountForm() {
 
             {formData.account_type !== 'cash' && (
               <div className="space-y-2">
-                <Label htmlFor="institution_name">Bank/Institution Name *</Label>
-                {availableBanks.length > 0 && !manualEntry ? (
+                <Label htmlFor="institution_name">
+                  {formData.account_type === 'pay_later'
+                    ? 'Creditor / Vendor / Lender Name *'
+                    : 'Bank/Institution Name *'}
+                </Label>
+                {availableBanks.length > 0 && !manualEntry && formData.account_type !== 'pay_later' ? (
                   <Select
                     value={formData.institution_name}
                     onValueChange={(value) => {
@@ -478,10 +499,14 @@ export default function AccountForm() {
                       id="institution_name"
                       value={formData.institution_name}
                       onChange={(e) => setFormData({ ...formData, institution_name: e.target.value })}
-                      placeholder="Enter bank name"
+                      placeholder={
+                        formData.account_type === 'pay_later'
+                          ? 'e.g., Ramesh Traders, ABC Suppliers, Bajaj Finance, Friend'
+                          : 'Enter bank name'
+                      }
                       required
                     />
-                    {availableBanks.length > 0 && manualEntry && (
+                    {availableBanks.length > 0 && manualEntry && formData.account_type !== 'pay_later' && (
                       <Button
                         type="button"
                         variant="ghost"
@@ -671,6 +696,45 @@ export default function AccountForm() {
                   </p>
                 </div>
               </>
+            )}
+
+            {(formData.account_type === 'pay_later' || formData.account_type === 'loan') && (
+              <div className="space-y-4 p-4 rounded-lg border bg-muted/20">
+                <div className="space-y-2">
+                  <Label htmlFor="creditor_type">Creditor / Liability Security Classification *</Label>
+                  <Select
+                    value={formData.creditor_type}
+                    onValueChange={(value: CreditorSecurityType) =>
+                      setFormData({ ...formData, creditor_type: value })
+                    }
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="unsecured">Unsecured Creditor (No Collateral / Trade / Personal / BNPL)</SelectItem>
+                      <SelectItem value="secured">Secured Creditor (Backed by Collateral / Pledge / Lien)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Classifies this liability as Secured or Unsecured on your Balance Sheet (Ind AS / Schedule III)
+                  </p>
+                </div>
+
+                {formData.creditor_type === 'secured' && (
+                  <div className="space-y-2">
+                    <Label htmlFor="collateral_details">Security / Collateral Details</Label>
+                    <Input
+                      id="collateral_details"
+                      value={formData.collateral_details}
+                      onChange={(e) =>
+                        setFormData({ ...formData, collateral_details: e.target.value })
+                      }
+                      placeholder="e.g., Gold Pledge, Property Mortgage, FD Lien, Vehicle Hypothecation"
+                    />
+                  </div>
+                )}
+              </div>
             )}
 
             {formData.account_type === 'pay_later' && (

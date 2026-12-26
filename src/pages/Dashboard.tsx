@@ -380,7 +380,7 @@ export default function Dashboard() {
       case 'credit_card':
         return 'Credit Card';
       case 'pay_later':
-        return 'Pay Later / Credit';
+        return 'Creditor / Pay Later';
       case 'loan':
         return 'Loan Account';
       default:
@@ -1316,15 +1316,20 @@ export default function Dashboard() {
                           <CreditCard className="h-5 w-5" />
                         </div>
                         <div>
-                          <div className="font-semibold text-sm text-foreground flex items-center gap-2">
+                          <div className="font-semibold text-sm text-foreground flex items-center gap-2 flex-wrap">
                             {account.account_name}
                             <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300">
-                              Pay Later
+                              {account.creditor_type === 'secured'
+                                ? 'Secured Creditor'
+                                : account.creditor_type === 'unsecured'
+                                  ? 'Unsecured Creditor'
+                                  : 'Creditor / Pay Later'}
                             </span>
                           </div>
                           <p className="text-xs text-muted-foreground">
-                            {account.institution_name || 'Vendor / BNPL Credit'}
+                            {account.institution_name || 'Vendor / Creditor'}
                             {account.due_date ? ` • Due Day ${account.due_date}` : ''}
+                            {account.creditor_type === 'secured' && account.collateral_details ? ` • ${account.collateral_details}` : ''}
                           </p>
                         </div>
                       </div>

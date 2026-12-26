@@ -277,7 +277,7 @@ export default function Accounts() {
       case 'credit_card':
         return 'Credit Card';
       case 'pay_later':
-        return 'Pay Later / Credit';
+        return 'Creditor / Pay Later';
       case 'loan':
         return 'Loan Account';
       default:
@@ -423,9 +423,16 @@ export default function Accounts() {
                           <p className="text-sm text-muted-foreground">Physical Cash</p>
                         </div>
                       </div>
-                      <Badge variant={getAccountTypeBadgeVariant(account.account_type)}>
-                        {getAccountTypeLabel(account.account_type)}
-                      </Badge>
+                      <div className="flex flex-col items-end gap-1">
+                        <Badge variant={getAccountTypeBadgeVariant(account.account_type)}>
+                          {getAccountTypeLabel(account.account_type)}
+                        </Badge>
+                        {account.creditor_type && (
+                          <Badge variant={account.creditor_type === 'secured' ? 'default' : 'secondary'} className="text-[10px]">
+                            {account.creditor_type === 'secured' ? 'Secured' : 'Unsecured'}
+                          </Badge>
+                        )}
+                      </div>
                     </CardHeader>
                     <CardContent className="space-y-4">
                       <div>
@@ -495,9 +502,16 @@ export default function Accounts() {
                           <p className="text-sm text-muted-foreground break-words line-clamp-1">{account.institution_name}</p>
                         </div>
                       </div>
-                      <Badge variant={getAccountTypeBadgeVariant(account.account_type)}>
-                        {getAccountTypeLabel(account.account_type)}
-                      </Badge>
+                      <div className="flex flex-col items-end gap-1">
+                        <Badge variant={getAccountTypeBadgeVariant(account.account_type)}>
+                          {getAccountTypeLabel(account.account_type)}
+                        </Badge>
+                        {account.creditor_type && (
+                          <Badge variant={account.creditor_type === 'secured' ? 'default' : 'secondary'} className="text-[10px]">
+                            {account.creditor_type === 'secured' ? 'Secured' : 'Unsecured'}
+                          </Badge>
+                        )}
+                      </div>
                     </CardHeader>
                     <CardContent className="space-y-4">
                       <div>
@@ -872,7 +886,7 @@ export default function Accounts() {
             <div className="space-y-4">
               <h2 className="text-2xl font-semibold flex items-center gap-2">
                 <CreditCard className="h-6 w-6 text-purple-600 dark:text-purple-400" />
-                Pay Later & Vendor Credit Payables
+                Creditors & Pay-Later Payables (Secured / Unsecured)
               </h2>
               <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
                 {groupedAccounts.pay_later.map(account => (
@@ -881,7 +895,7 @@ export default function Accounts() {
                       <div className="flex items-center gap-3">
                         <BankLogo
                           src={account.institution_logo}
-                          alt={account.institution_name || 'Pay Later'}
+                          alt={account.institution_name || 'Creditor'}
                           className="h-10 w-10"
                         />
                         <div className="flex-1 min-w-0">
@@ -889,7 +903,13 @@ export default function Accounts() {
                           <p className="text-sm text-muted-foreground break-words line-clamp-1">{account.institution_name}</p>
                         </div>
                       </div>
-                      <Badge variant="secondary">Pay Later</Badge>
+                      <Badge variant={account.creditor_type === 'secured' ? 'default' : 'secondary'}>
+                        {account.creditor_type === 'secured'
+                          ? 'Secured Creditor'
+                          : account.creditor_type === 'unsecured'
+                            ? 'Unsecured Creditor'
+                            : 'Creditor / Pay Later'}
+                      </Badge>
                     </CardHeader>
                     <CardContent className="space-y-4">
                       <div>
@@ -902,25 +922,53 @@ export default function Accounts() {
                             Due Day: {account.due_date} of each month
                           </p>
                         )}
+                        {account.creditor_type === 'secured' && account.collateral_details && (
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Security: {account.collateral_details}
+                          </p>
+                        )}
+                        {Number(account.credit_limit || 0) > 0 && (
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Limit: {formatCurrency(Number(account.credit_limit), account.currency)} • Available: {formatCurrency(Math.max(0, Number(account.credit_limit) - Number(account.balance)), account.currency)}
+                          </p>
+                        )}
                       </div>
-                      {Number(account.balance) > 0 && (
+                      <div className="flex gap-2">
                         <Button
                           size="sm"
-                          className="w-full"
+                          variant="outline"
+                          className="flex-1"
                           onClick={() => navigate('/transactions/new', {
                             state: {
                               prefill: {
-                                transaction_type: 'credit_card_repayment',
-                                to_account_id: account.id,
-                                amount: Number(account.balance),
-                                description: `Pay Later settlement for ${account.account_name}`
+                                transaction_type: 'expense',
+                                from_account_id: account.id,
+                                description: `Credit purchase from ${account.account_name}`
                               }
                             }
                           })}
                         >
-                          Settle Payable
+                          Record Credit
                         </Button>
-                      )}
+                        {Number(account.balance) > 0 && (
+                          <Button
+                            size="sm"
+                            className="flex-1"
+                            onClick={() => navigate('/transactions/new', {
+                              state: {
+                                prefill: {
+                                  transaction_type: 'credit_card_repayment',
+                                  to_account_id: account.id,
+                                  amount: Number(account.balance),
+                                  description: `Creditor settlement for ${account.account_name}`
+                                }
+                              }
+                            })}
+                          >
+                            Settle Payable
+                          </Button>
+                        )}
+                      </div>
                       <div className="flex gap-2">
                         <Button
                           variant="outline"
@@ -982,9 +1030,16 @@ export default function Accounts() {
                           <p className="text-sm text-muted-foreground break-words line-clamp-1">{account.institution_name}</p>
                         </div>
                       </div>
-                      <Badge variant={getAccountTypeBadgeVariant(account.account_type)}>
-                        {getAccountTypeLabel(account.account_type)}
-                      </Badge>
+                      <div className="flex flex-col items-end gap-1">
+                        <Badge variant={getAccountTypeBadgeVariant(account.account_type)}>
+                          {getAccountTypeLabel(account.account_type)}
+                        </Badge>
+                        {account.creditor_type && (
+                          <Badge variant={account.creditor_type === 'secured' ? 'default' : 'secondary'} className="text-[10px]">
+                            {account.creditor_type === 'secured' ? 'Secured' : 'Unsecured'}
+                          </Badge>
+                        )}
+                      </div>
                     </CardHeader>
                     <CardContent className="space-y-4">
                       <div className="grid grid-cols-2 gap-4">

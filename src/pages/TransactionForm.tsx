@@ -665,7 +665,7 @@ export default function TransactionForm() {
     if (formData.from_account_id && formData.amount) {
       try {
         const account = accounts.find((a: Account) => a.id === formData.from_account_id);
-        if (account && account.account_type === 'credit_card') {
+        if (account && (account.account_type === 'credit_card' || account.account_type === 'pay_later') && account.credit_limit) {
           const amount = parseFloat(formData.amount);
           if (!isNaN(amount) && amount > 0) {
             // Adjust balance based on the original transaction if we are editing
@@ -1511,7 +1511,15 @@ export default function TransactionForm() {
         associatedItems.push({ id: formData.from_account_id, roleLabel: 'Payment Account (Debited)' });
       }
       if (formData.to_account_id) {
-        associatedItems.push({ id: formData.to_account_id, roleLabel: 'Credit Card (Debt Repaid)' });
+        const targetAcc = accounts.find((a: Account) => a.id === formData.to_account_id);
+        associatedItems.push({
+          id: formData.to_account_id,
+          roleLabel: targetAcc?.account_type === 'pay_later' ? 'Creditor (Payable Settled)' : 'Credit Card (Debt Repaid)'
+        });
+      }
+    } else if (formData.transaction_type === 'interest_charge') {
+      if (formData.to_account_id) {
+        associatedItems.push({ id: formData.to_account_id, roleLabel: 'Creditor / Liability Charged' });
       }
     }
 
@@ -1782,6 +1790,15 @@ export default function TransactionForm() {
       return;
     }
 
+    if (formData.transaction_type === 'interest_charge' && !formData.to_account_id) {
+      toast({
+        title: 'Error',
+        description: 'Please select the creditor, loan, card, or bank account for this charge',
+        variant: 'destructive',
+      });
+      return;
+    }
+
     if (formData.transaction_type === 'credit_card_repayment') {
       if (!formData.to_account_id) {
         toast({
@@ -1901,11 +1918,11 @@ export default function TransactionForm() {
       }
     }
 
-    // Validate credit limit for credit card transactions
+    // Validate credit limit for credit card and pay_later creditor transactions
     if (formData.from_account_id) {
       try {
         const account = accounts.find((a: Account) => a.id === formData.from_account_id);
-        if (account && account.account_type === 'credit_card' && account.credit_limit) {
+        if (account && (account.account_type === 'credit_card' || account.account_type === 'pay_later') && account.credit_limit) {
           const amount = parseFloat(formData.amount);
           const isSameAccount = formData.from_account_id === originalAccountId;
           const currentBalance = Number(account.balance) || 0;
@@ -2722,11 +2739,12 @@ export default function TransactionForm() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="income">Income</SelectItem>
-                  <SelectItem value="expense">Expense</SelectItem>
+                  <SelectItem value="expense">Expense / Credit Purchase</SelectItem>
                   <SelectItem value="withdrawal">Withdrawal</SelectItem>
-                  <SelectItem value="transfer">Transfer</SelectItem>
+                  <SelectItem value="transfer">Transfer / Creditor Borrowing</SelectItem>
                   <SelectItem value="loan_payment">Loan Payment</SelectItem>
-                  <SelectItem value="credit_card_repayment">Credit Card Repayment</SelectItem>
+                  <SelectItem value="credit_card_repayment">Credit Card / Creditor Repayment</SelectItem>
+                  <SelectItem value="interest_charge">Interest / Creditor Finance Charge</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -2765,7 +2783,11 @@ export default function TransactionForm() {
                     <>
                       <Label htmlFor="from_account_id">
                         {formData.transaction_type === 'withdrawal' ? 'From Bank/Credit Card *' :
-                          formData.transaction_type === 'credit_card_repayment' ? 'From Bank Account *' : 'From Account *'}
+                          formData.transaction_type === 'credit_card_repayment'
+                            ? 'From Payment Account *'
+                            : formData.transaction_type === 'transfer'
+                              ? 'From Account / Creditor (Source) *'
+                              : 'From Account / Creditor *'}
                       </Label>
                       <Select
                         value={formData.from_account_id}
@@ -2776,16 +2798,22 @@ export default function TransactionForm() {
                         </SelectTrigger>
                         <SelectContent>
                           {formData.transaction_type === 'withdrawal'
-                            ? accounts.filter(a => a.account_type === 'bank' || a.account_type === 'credit_card').map(account => (
+                            ? accounts.filter(a => a.account_type === 'bank' || a.account_type === 'credit_card' || a.account_type === 'pay_later').map(account => (
                               <SelectItem key={account.id} value={account.id}>
-                                {account.account_name} ({account.account_type})
+                                {account.account_name} ({account.account_type === 'pay_later' ? 'Creditor / Pay Later' : account.account_type})
                               </SelectItem>
                             ))
                             : formData.transaction_type === 'credit_card_repayment'
                               ? [
-                                ...accounts.filter(a => a.account_type === 'bank' || a.account_type === 'cash').map(account => (
+                                ...accounts.filter(a => {
+                                  const targetAcc = accounts.find(t => t.id === formData.to_account_id);
+                                  if (targetAcc?.account_type === 'pay_later') {
+                                    return a.account_type === 'bank' || a.account_type === 'cash' || a.account_type === 'credit_card';
+                                  }
+                                  return a.account_type === 'bank' || a.account_type === 'cash';
+                                }).map(account => (
                                   <SelectItem key={account.id} value={account.id}>
-                                    {account.account_name}
+                                    {account.account_name}{account.account_type === 'credit_card' ? ' (Credit Card)' : ''}
                                   </SelectItem>
                                 )),
                                 ...creditCardAdvances.map(adv => (
@@ -2794,16 +2822,21 @@ export default function TransactionForm() {
                                   </SelectItem>
                                 ))
                               ]
-                              : accounts.filter(a => a.account_type !== 'loan').map(account => (
-                                <SelectItem key={account.id} value={account.id}>
-                                  {account.account_name} ({account.account_type})
-                                </SelectItem>
-                              ))
+                              : (formData.transaction_type === 'transfer'
+                                  ? accounts
+                                  : accounts.filter(a => a.account_type !== 'loan')
+                                ).map(account => (
+                                  <SelectItem key={account.id} value={account.id}>
+                                    {account.account_name} ({account.account_type === 'pay_later'
+                                      ? `Creditor${account.creditor_type ? ` • ${account.creditor_type}` : ''}`
+                                      : account.account_type})
+                                  </SelectItem>
+                                ))
                           }
                         </SelectContent>
                       </Select>
 
-                      {/* Display available balance for selected account */}
+                      {/* Display available balance / creditor payable for selected account */}
                       {formData.from_account_id && (() => {
                         const isAdvance = formData.from_account_id.startsWith('advance_balance');
                         if (isAdvance) {
@@ -2825,44 +2858,50 @@ export default function TransactionForm() {
 
                         const selectedAccount = accounts.find((a: Account) => a.id === formData.from_account_id);
                         if (selectedAccount) {
-                          const isCreditCard = selectedAccount.account_type === 'credit_card';
+                          const isLiability = selectedAccount.account_type === 'credit_card' || selectedAccount.account_type === 'pay_later' || selectedAccount.account_type === 'loan';
+                          const hasLimit = (selectedAccount.account_type === 'credit_card' || selectedAccount.account_type === 'pay_later') && Number(selectedAccount.credit_limit || 0) > 0;
                           const amount = parseFloat(formData.amount) || 0;
 
-                          // Calculate projected Available Credit for Credit Cards
-                          let availableBalance = Number(selectedAccount.balance) || 0;
-                          let projectedAvailable = 0;
-                          let isOverLimit = false;
+                          const isSameAccount = formData.from_account_id === originalAccountId;
+                          const currentBalance = Number(selectedAccount.balance) || 0;
+                          const creditLimit = Number(selectedAccount.credit_limit) || 0;
+                          const originalAmt = Number(originalAmount) || 0;
 
-                          if (isCreditCard && selectedAccount.credit_limit) {
-                            const isSameAccount = formData.from_account_id === originalAccountId;
-                            const currentBalance = Number(selectedAccount.balance) || 0;
-                            const creditLimit = Number(selectedAccount.credit_limit) || 0;
-                            const originalAmt = Number(originalAmount) || 0;
-
-                            const baseBalance = (id && isSameAccount) ? currentBalance - originalAmt : currentBalance;
-                            const projectedBalance = baseBalance + amount;
-
-                            availableBalance = creditLimit - currentBalance;
-                            projectedAvailable = creditLimit - projectedBalance;
-                            isOverLimit = projectedBalance > creditLimit;
-                          }
+                          const baseBalance = (id && isSameAccount) ? currentBalance - originalAmt : currentBalance;
+                          const projectedLiability = baseBalance + amount;
+                          const projectedAvailable = creditLimit - projectedLiability;
+                          const isOverLimit = hasLimit && projectedLiability > creditLimit;
 
                           return (
-                            <div className="mt-2 p-3 rounded-lg bg-muted/50 border border-border">
-                              <div className="flex items-center justify-between">
-                                <span className="text-sm text-muted-foreground">
-                                  {isCreditCard ? 'Current Balance Limit' : 'Current Balance'}
-                                </span>
-                                <span className={`text-sm font-semibold ${!isCreditCard && availableBalance < 0 ? 'text-destructive' : ''}`}>
-                                  {formatCurrency(isCreditCard ? (selectedAccount.credit_limit || 0) - selectedAccount.balance : availableBalance, selectedAccount.currency)}
-                                </span>
-                              </div>
-
-                              {isCreditCard && (
-                                <div className="flex items-center justify-between mt-1 pt-1 border-t border-dashed">
-                                  <span className="text-sm font-medium">Projected Balance Limit</span>
-                                  <span className={`text-sm font-bold ${isOverLimit ? 'text-destructive' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                                    {formatCurrency(projectedAvailable, selectedAccount.currency)}
+                            <div className="mt-2 p-3 rounded-lg bg-muted/50 border border-border space-y-1">
+                              {isLiability ? (
+                                <>
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-sm text-muted-foreground">
+                                      {hasLimit ? 'Current Balance Limit' : 'Current Creditor Payable'}
+                                    </span>
+                                    <span className="text-sm font-semibold text-rose-600 dark:text-rose-400">
+                                      {hasLimit
+                                        ? formatCurrency(creditLimit - currentBalance, selectedAccount.currency)
+                                        : formatCurrency(currentBalance, selectedAccount.currency)}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between pt-1 border-t border-dashed">
+                                    <span className="text-sm font-medium">
+                                      {hasLimit ? 'Projected Balance Limit' : 'Projected Creditor Payable'}
+                                    </span>
+                                    <span className={`text-sm font-bold ${isOverLimit ? 'text-destructive' : hasLimit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                      {hasLimit
+                                        ? formatCurrency(projectedAvailable, selectedAccount.currency)
+                                        : formatCurrency(projectedLiability, selectedAccount.currency)}
+                                    </span>
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="flex items-center justify-between">
+                                  <span className="text-sm text-muted-foreground">Current Balance</span>
+                                  <span className={`text-sm font-semibold ${currentBalance < 0 ? 'text-destructive' : ''}`}>
+                                    {formatCurrency(currentBalance, selectedAccount.currency)}
                                   </span>
                                 </div>
                               )}
@@ -3048,12 +3087,14 @@ export default function TransactionForm() {
 
             {(formData.transaction_type === 'income' || formData.transaction_type === 'transfer' ||
               formData.transaction_type === 'withdrawal' || formData.transaction_type === 'loan_payment' ||
-              formData.transaction_type === 'credit_card_repayment') && (
+              formData.transaction_type === 'credit_card_repayment' || formData.transaction_type === 'interest_charge') && (
                 <div className="space-y-2">
                   <Label htmlFor="to_account_id">
                     {formData.transaction_type === 'withdrawal' ? 'To Cash Account *' :
-                      formData.transaction_type === 'credit_card_repayment' ? 'To Credit Card *' :
-                        formData.transaction_type === 'loan_payment' ? 'To Loan Account *' : 'To Account *'}
+                      formData.transaction_type === 'credit_card_repayment' ? 'To Credit Card / Creditor *' :
+                        formData.transaction_type === 'loan_payment' ? 'To Loan Account *' :
+                          formData.transaction_type === 'interest_charge' ? 'Creditor / Liability / Bank Account Charged *' :
+                            'To Account *'}
                   </Label>
                   <Select
                     value={formData.to_account_id}
@@ -3072,7 +3113,7 @@ export default function TransactionForm() {
                         : formData.transaction_type === 'credit_card_repayment'
                           ? accounts.filter(a => a.account_type === 'credit_card' || a.account_type === 'pay_later').map(account => (
                             <SelectItem key={account.id} value={account.id}>
-                              {account.account_name} {account.account_type === 'pay_later' ? '(Pay Later)' : ''}
+                              {account.account_name} {account.account_type === 'pay_later' ? `(Creditor${account.creditor_type ? ` • ${account.creditor_type}` : ''})` : ''}
                             </SelectItem>
                           ))
                           : formData.transaction_type === 'loan_payment'
@@ -3081,14 +3122,33 @@ export default function TransactionForm() {
                                 {account.account_name}
                               </SelectItem>
                             ))
-                            : accounts.map(account => (
-                              <SelectItem key={account.id} value={account.id}>
-                                {account.account_name} ({account.account_type})
-                              </SelectItem>
-                            ))
+                            : formData.transaction_type === 'interest_charge'
+                              ? accounts.filter(a => a.account_type !== 'cash').map(account => (
+                                <SelectItem key={account.id} value={account.id}>
+                                  {account.account_name} ({account.account_type === 'pay_later' ? `Creditor${account.creditor_type ? ` • ${account.creditor_type}` : ''}` : account.account_type})
+                                </SelectItem>
+                              ))
+                              : accounts.map(account => (
+                                <SelectItem key={account.id} value={account.id}>
+                                  {account.account_name} ({account.account_type === 'pay_later' ? `Creditor${account.creditor_type ? ` • ${account.creditor_type}` : ''}` : account.account_type})
+                                </SelectItem>
+                              ))
                       }
                     </SelectContent>
                   </Select>
+                  {formData.transaction_type === 'transfer' &&
+                    formData.from_account_id &&
+                    formData.to_account_id &&
+                    (['pay_later', 'loan', 'credit_card'].includes(
+                      accounts.find(a => a.id === formData.from_account_id)?.account_type || ''
+                    )) &&
+                    (['bank', 'cash'].includes(
+                      accounts.find(a => a.id === formData.to_account_id)?.account_type || ''
+                    )) && (
+                      <p className="text-xs text-blue-600 dark:text-blue-400">
+                        Borrowing / Credit Drawdown: Increases creditor liability and adds funds to Bank/Cash without inflating Operating Income.
+                      </p>
+                    )}
                 </div>
               )}
 

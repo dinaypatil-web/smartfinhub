@@ -1,5 +1,6 @@
 export type UserRole = 'user' | 'admin';
 export type AccountType = 'cash' | 'bank' | 'credit_card' | 'loan' | 'pay_later';
+export type CreditorSecurityType = 'secured' | 'unsecured';
 export type InterestRateType = 'fixed' | 'floating';
 export type TransactionType = 'income' | 'expense' | 'withdrawal' | 'transfer' | 'loan_payment' | 'credit_card_repayment' | 'interest_charge';
 export type RecurringFrequency = 'monthly' | 'quarterly' | 'yearly';
@@ -35,6 +36,8 @@ export interface Account {
   statement_day: number | null;
   due_day: number | null;
   credit_limit: number | null;
+  creditor_type?: CreditorSecurityType | null;
+  collateral_details?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -211,6 +214,8 @@ export interface FinancialSummary {
   current_liabilities?: number;
   pay_later_liabilities?: number;
   loan_liabilities?: number;
+  secured_liabilities?: number;
+  unsecured_liabilities?: number;
   credit_advance_surplus?: number;
   net_worth?: number;
   liquid_assets: number;
