@@ -560,19 +560,34 @@ export default function TransactionForm() {
     }
   }, [formData.transaction_type, formData.from_account_id, formData.amount]);
 
-  // Auto-select "Loan repayments" category when loan_payment transaction type is selected
+  // Auto-select category for loan_payment and credit_card_repayment
   useEffect(() => {
     if (formData.transaction_type === 'loan_payment') {
-      const loanRepaymentCategory = categories.find(c => c.name === 'Loan repayments');
+      const loanRepaymentCategory = categories.find(c => c.name.toLowerCase() === 'loan repayments');
       if (loanRepaymentCategory && formData.category !== loanRepaymentCategory.name) {
         setFormData(prev => ({ ...prev, category: loanRepaymentCategory.name }));
       }
+    } else if (formData.transaction_type === 'credit_card_repayment' && (!id || !formData.category)) {
+      const ccBillCat =
+        categories.find(c => c.name.toLowerCase() === 'credit card bills') ||
+        categories.find(c => c.name.toLowerCase() === 'credit card repayment') ||
+        categories.find(c => c.name.toLowerCase() === 'bills & utilities');
+      if (ccBillCat && formData.category !== ccBillCat.name) {
+        setFormData(prev => ({ ...prev, category: ccBillCat.name }));
+      }
     }
-  }, [formData.transaction_type, categories]);
+  }, [formData.transaction_type, categories, id]);
 
   useEffect(() => {
-    // Load budget info when category changes and transaction type is expense or loan_payment
-    if (user && formData.category && (formData.transaction_type === 'expense' || formData.transaction_type === 'loan_payment') && formData.transaction_date) {
+    // Load budget info when category changes and transaction type is expense, loan_payment, or credit_card_repayment
+    if (
+      user &&
+      formData.category &&
+      (formData.transaction_type === 'expense' ||
+        formData.transaction_type === 'loan_payment' ||
+        formData.transaction_type === 'credit_card_repayment') &&
+      formData.transaction_date
+    ) {
       loadBudgetInfo();
     } else {
       setBudgetInfo(null);
@@ -742,7 +757,13 @@ export default function TransactionForm() {
   }, [formData.transaction_type, formData.to_account_id, formData.amount, formData.transaction_date, accounts, isManualBreakdown, id, user?.id]);
 
   const loadBudgetInfo = async () => {
-    if (!user || !formData.category || formData.transaction_type !== 'expense') return;
+    if (
+      !user ||
+      !formData.category ||
+      (formData.transaction_type !== 'expense' &&
+        formData.transaction_type !== 'loan_payment' &&
+        formData.transaction_type !== 'credit_card_repayment')
+    ) return;
 
     setLoadingBudget(true);
     try {
@@ -3049,9 +3070,9 @@ export default function TransactionForm() {
                           </SelectItem>
                         ))
                         : formData.transaction_type === 'credit_card_repayment'
-                          ? accounts.filter(a => a.account_type === 'credit_card').map(account => (
+                          ? accounts.filter(a => a.account_type === 'credit_card' || a.account_type === 'pay_later').map(account => (
                             <SelectItem key={account.id} value={account.id}>
-                              {account.account_name}
+                              {account.account_name} {account.account_type === 'pay_later' ? '(Pay Later)' : ''}
                             </SelectItem>
                           ))
                           : formData.transaction_type === 'loan_payment'
@@ -3098,11 +3119,15 @@ export default function TransactionForm() {
               </div>
             </div>
 
-            {(formData.transaction_type === 'income' || formData.transaction_type === 'expense' || formData.transaction_type === 'loan_payment') && (
+            {(formData.transaction_type === 'income' || formData.transaction_type === 'expense' || formData.transaction_type === 'loan_payment' || formData.transaction_type === 'credit_card_repayment') && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <Label htmlFor="category">
-                    {formData.transaction_type === 'income' ? 'Income Category' : 'Expense Category'}
+                    {formData.transaction_type === 'income'
+                      ? 'Income Category'
+                      : formData.transaction_type === 'credit_card_repayment'
+                        ? 'Bill Repayment Category'
+                        : 'Expense Category'}
                   </Label>
                   {formData.transaction_type === 'expense' && (
                     <div className="flex items-center space-x-2 pb-1">
@@ -3151,7 +3176,7 @@ export default function TransactionForm() {
                       ))}
                     </SelectContent>
                   </Select>
-                ) : formData.transaction_type === 'loan_payment' ? (
+                ) : formData.transaction_type === 'loan_payment' || formData.transaction_type === 'credit_card_repayment' ? (
                   <Select
                     value={formData.category}
                     onValueChange={(value) => setFormData({ ...formData, category: value })}
@@ -3327,8 +3352,8 @@ export default function TransactionForm() {
                   </div>
                 )}
 
-                {/* Budget Information Display for Expense and Loan Payment Transactions */}
-                {(formData.transaction_type === 'expense' || formData.transaction_type === 'loan_payment') && formData.category && (
+                {/* Budget Information Display for Expense, Loan Payment, and Credit Card Repayment Transactions */}
+                {(formData.transaction_type === 'expense' || formData.transaction_type === 'loan_payment' || formData.transaction_type === 'credit_card_repayment') && formData.category && (
                   <div className="mt-3">
                     {loadingBudget ? (
                       <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -3378,8 +3403,10 @@ export default function TransactionForm() {
               </div>
             )}
 
-            {/* Credit Card Statement Selector for Repayment */}
-            {formData.transaction_type === 'credit_card_repayment' && formData.to_account_id && (
+            {/* Credit Card Statement Selector for Repayment (only for credit_card accounts) */}
+            {formData.transaction_type === 'credit_card_repayment' &&
+              formData.to_account_id &&
+              accounts.find(a => a.id === formData.to_account_id)?.account_type === 'credit_card' && (
               <CreditCardStatementSelector
                 creditCardId={formData.to_account_id}
                 repaymentAmount={parseFloat(formData.amount) || 0}

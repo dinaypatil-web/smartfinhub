@@ -1,7 +1,8 @@
 export type UserRole = 'user' | 'admin';
-export type AccountType = 'cash' | 'bank' | 'credit_card' | 'loan';
+export type AccountType = 'cash' | 'bank' | 'credit_card' | 'loan' | 'pay_later';
 export type InterestRateType = 'fixed' | 'floating';
 export type TransactionType = 'income' | 'expense' | 'withdrawal' | 'transfer' | 'loan_payment' | 'credit_card_repayment' | 'interest_charge';
+export type RecurringFrequency = 'monthly' | 'quarterly' | 'yearly';
 
 export interface Profile {
   id: string;
@@ -98,7 +99,27 @@ export interface Budget {
   budgeted_expenses: number;
   category_budgets: Record<string, number>;
   income_category_budgets: Record<IncomeCategoryKey, number>;
+  bill_provisions?: Record<string, number>;
   currency: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RecurringBill {
+  id: string;
+  user_id: string;
+  title: string;
+  category_id: string | null;
+  category_name: string | null;
+  account_id: string | null;
+  amount: number;
+  currency: string;
+  due_day: number;
+  frequency: RecurringFrequency;
+  start_month: string | null;
+  is_active: boolean;
+  auto_remind: boolean;
+  notes: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -164,6 +185,12 @@ export interface BudgetAnalysis {
   budget: Budget;
   actual_income: number;
   actual_expenses: number;
+  cash_bank_expenses?: number;
+  credit_expenses?: number;
+  credit_card_repayments?: number;
+  loan_payments?: number;
+  total_bill_provisions?: number;
+  total_bill_settled?: number;
   income_variance: number;
   expense_variance: number;
   category_analysis: Record<string, {
@@ -181,12 +208,18 @@ export interface BudgetAnalysis {
 export interface FinancialSummary {
   total_assets: number;
   total_liabilities: number;
+  current_liabilities?: number;
+  pay_later_liabilities?: number;
+  loan_liabilities?: number;
+  credit_advance_surplus?: number;
+  net_worth?: number;
   liquid_assets: number;
   working_capital: number;
   accounts_by_type: {
     cash: Account[];
     bank: Account[];
     credit_card: Account[];
+    pay_later: Account[];
     loan: Account[];
   };
 }

@@ -313,6 +313,13 @@ export function classifyAccount(accountType: AccountType): AccountClassification
         normalBalance: 'Cr',
         standardLabel: 'Short-Term Credit Facility (Ind AS 1 / IAS 1)',
       };
+    case 'pay_later':
+      return {
+        category: 'Liability',
+        subCategory: 'Current Liability',
+        normalBalance: 'Cr',
+        standardLabel: 'Trade & Pay-Later Payables (Ind AS 1 / IAS 1)',
+      };
     case 'loan':
       return {
         category: 'Liability',
@@ -394,7 +401,7 @@ export function getSignedDatabaseDelta(
     }
   }
 
-  if (account.account_type === 'credit_card') {
+  if (account.account_type === 'credit_card' || account.account_type === 'pay_later') {
     switch (tx.transaction_type) {
       case 'expense':
       case 'withdrawal':
@@ -760,23 +767,23 @@ export function generateConsolidatedStatements(params: {
           amount: Math.abs(rawClose),
         });
       }
-    } else if (acc.account_type === 'credit_card') {
+    } else if (acc.account_type === 'credit_card' || acc.account_type === 'pay_later') {
       if (rawClose >= 0) {
         currentLiabilities.push({
           accountId: acc.id,
           accountName: acc.account_name,
-          institutionName: acc.institution_name || 'Card Issuer',
+          institutionName: acc.institution_name || (acc.account_type === 'pay_later' ? 'Pay Later / Vendor' : 'Card Issuer'),
           maskedNumber,
           accountType: acc.account_type,
           currency: acc.currency,
           amount: rawClose,
         });
       } else {
-        // Advance credit / overpayment on credit card is a Current Asset (Prepayment)
+        // Advance credit / overpayment on credit card or pay_later is a Current Asset (Prepayment)
         currentAssets.push({
           accountId: acc.id,
           accountName: `${acc.account_name} (Advance Credit)`,
-          institutionName: acc.institution_name || 'Card Issuer',
+          institutionName: acc.institution_name || (acc.account_type === 'pay_later' ? 'Pay Later / Vendor' : 'Card Issuer'),
           maskedNumber,
           accountType: acc.account_type,
           currency: acc.currency,
@@ -1168,9 +1175,9 @@ export function generateConsolidatedStatements(params: {
       case 'transfer':
         if (fromIsCashBank && toIsCashBank) {
           internalContraTransfers = round2(internalContraTransfers + amt);
-        } else if (fromType === 'credit_card' && toIsCashBank) {
+        } else if ((fromType === 'credit_card' || fromType === 'pay_later') && toIsCashBank) {
           creditCardCashAdvances = round2(creditCardCashAdvances + amt);
-        } else if (fromIsCashBank && toType === 'credit_card') {
+        } else if (fromIsCashBank && (toType === 'credit_card' || toType === 'pay_later')) {
           creditCardRepayments = round2(creditCardRepayments + amt);
         } else if (fromIsCashBank && !toIsCashBank) {
           cashPaidForExpenses = round2(cashPaidForExpenses + amt);

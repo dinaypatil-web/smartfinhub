@@ -276,6 +276,8 @@ export default function Accounts() {
         return 'Bank Account';
       case 'credit_card':
         return 'Credit Card';
+      case 'pay_later':
+        return 'Pay Later / Credit';
       case 'loan':
         return 'Loan Account';
       default:
@@ -291,6 +293,8 @@ export default function Accounts() {
         return 'default';
       case 'credit_card':
         return 'secondary';
+      case 'pay_later':
+        return 'secondary';
       case 'loan':
         return 'outline';
       default:
@@ -299,7 +303,7 @@ export default function Accounts() {
   };
 
   const getBalanceColor = (account: Account) => {
-    if (account.account_type === 'credit_card' || account.account_type === 'loan') {
+    if (account.account_type === 'credit_card' || account.account_type === 'loan' || account.account_type === 'pay_later') {
       return Number(account.balance) > 0 ? 'text-danger' : 'text-success';
     }
     return Number(account.balance) >= 0 ? 'text-success' : 'text-danger';
@@ -309,6 +313,7 @@ export default function Accounts() {
     cash: accounts.filter(a => a.account_type === 'cash'),
     bank: accounts.filter(a => a.account_type === 'bank'),
     credit_card: accounts.filter(a => a.account_type === 'credit_card'),
+    pay_later: accounts.filter(a => a.account_type === 'pay_later'),
     loan: accounts.filter(a => a.account_type === 'loan'),
   };
 
@@ -859,6 +864,99 @@ export default function Accounts() {
                     </Card>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {groupedAccounts.pay_later.length > 0 && (
+            <div className="space-y-4">
+              <h2 className="text-2xl font-semibold flex items-center gap-2">
+                <CreditCard className="h-6 w-6 text-purple-600 dark:text-purple-400" />
+                Pay Later & Vendor Credit Payables
+              </h2>
+              <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+                {groupedAccounts.pay_later.map(account => (
+                  <Card key={account.id} className="hover:shadow-lg transition-shadow border-purple-500/20">
+                    <CardHeader className="flex flex-row items-start justify-between space-y-0">
+                      <div className="flex items-center gap-3">
+                        <BankLogo
+                          src={account.institution_logo}
+                          alt={account.institution_name || 'Pay Later'}
+                          className="h-10 w-10"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <CardTitle className="text-lg break-words line-clamp-2">{account.account_name}</CardTitle>
+                          <p className="text-sm text-muted-foreground break-words line-clamp-1">{account.institution_name}</p>
+                        </div>
+                      </div>
+                      <Badge variant="secondary">Pay Later</Badge>
+                    </CardHeader>
+                    <CardContent className="space-y-4">
+                      <div>
+                        <p className="text-sm text-muted-foreground">Outstanding Payable</p>
+                        <p className={`text-2xl font-bold ${getBalanceColor(account)}`}>
+                          {formatCurrency(Math.abs(Number(account.balance)), account.currency)}
+                        </p>
+                        {account.due_date && (
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Due Day: {account.due_date} of each month
+                          </p>
+                        )}
+                      </div>
+                      {Number(account.balance) > 0 && (
+                        <Button
+                          size="sm"
+                          className="w-full"
+                          onClick={() => navigate('/transactions/new', {
+                            state: {
+                              prefill: {
+                                transaction_type: 'credit_card_repayment',
+                                to_account_id: account.id,
+                                amount: Number(account.balance),
+                                description: `Pay Later settlement for ${account.account_name}`
+                              }
+                            }
+                          })}
+                        >
+                          Settle Payable
+                        </Button>
+                      )}
+                      <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => {
+                            setStatementAccount(account);
+                            setStatementDialogOpen(true);
+                          }}
+                        >
+                          <FileText className="mr-2 h-4 w-4" />
+                          Statement
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => navigate(`/accounts/edit/${account.id}`)}
+                        >
+                          <Edit className="mr-2 h-4 w-4" />
+                          Edit
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setAccountToDelete(account);
+                            setDeleteDialogOpen(true);
+                          }}
+                        >
+                          <Trash2 className="h-4 w-4 text-danger" />
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
               </div>
             </div>
           )}

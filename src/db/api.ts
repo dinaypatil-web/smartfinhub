@@ -1,4 +1,31 @@
 import { supabase } from './supabase';
+
+/**
+ * Computes the statement billing month (YYYY-MM) for a credit card transaction
+ * taking the card's statement_day cutoff into account.
+ */
+export function computeStatementMonthForCard(
+  transactionDate: string,
+  statementDay?: number | null
+): string {
+  const cleanDate = (transactionDate || '').slice(0, 10);
+  if (!statementDay || cleanDate.length < 10) {
+    return cleanDate.slice(0, 7);
+  }
+  const [yearStr, monthStr, dayStr] = cleanDate.split('-');
+  let year = parseInt(yearStr, 10);
+  let monthIndex = parseInt(monthStr, 10) - 1;
+  const dayOfMonth = parseInt(dayStr, 10);
+
+  if (dayOfMonth > statementDay) {
+    monthIndex++;
+    if (monthIndex > 11) {
+      monthIndex = 0;
+      year++;
+    }
+  }
+  return `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+}
 import type {
   Profile,
   Account,
@@ -13,8 +40,34 @@ import type {
   IncomeCategoryKey,
   ExpenseCategory,
   BankLink,
+  RecurringBill,
   UserCustomBankLink
 } from '@/types/types';
+
+function isRevolvingCreditType(type?: string | null): boolean {
+  return type === 'credit_card' || type === 'pay_later';
+}
+
+function getLocalBillProvisionsKey(userId: string, year: number, month: number): string {
+  return `smartfinhub_bill_provisions_${userId}_${year}_${month}`;
+}
+
+function readLocalBillProvisions(userId: string, year: number, month: number): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(getLocalBillProvisionsKey(userId, year, month));
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalBillProvisions(userId: string, year: number, month: number, provisions: Record<string, number>): void {
+  try {
+    localStorage.setItem(getLocalBillProvisionsKey(userId, year, month), JSON.stringify(provisions || {}));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export const profileApi = {
   async getProfile(userId: string): Promise<Profile | null> {
@@ -190,27 +243,51 @@ export const accountApi = {
     const cashAccounts = accounts.filter(a => a.account_type === 'cash');
     const bankAccounts = accounts.filter(a => a.account_type === 'bank');
     const creditCards = accounts.filter(a => a.account_type === 'credit_card');
+    const payLaterAccounts = accounts.filter(a => a.account_type === 'pay_later');
     const loanAccounts = accounts.filter(a => a.account_type === 'loan');
 
     const cash_total = cashAccounts.reduce((sum, acc) => sum + Number(acc.balance), 0);
     const bank_total = bankAccounts.reduce((sum, acc) => sum + Number(acc.balance), 0);
     const total_assets = cash_total + bank_total;
 
-    // Credit card balances are negative (debt), so we need to negate them to get positive liability amount
-    const total_liabilities = Math.abs(creditCards.reduce((sum, acc) => sum + Number(acc.balance), 0));
+    // Credit card & Pay-Later positive balances are current liabilities; negative balances are advance/prepaid credit surpluses
+    const cc_liabilities = creditCards.reduce(
+      (sum, acc) => sum + Math.max(0, Number(acc.balance)),
+      0
+    );
+    const pay_later_liabilities = payLaterAccounts.reduce(
+      (sum, acc) => sum + Math.max(0, Number(acc.balance)),
+      0
+    );
+    const current_liabilities = cc_liabilities + pay_later_liabilities;
+    const credit_advance_surplus =
+      creditCards.reduce((sum, acc) => sum + Math.max(0, -Number(acc.balance)), 0) +
+      payLaterAccounts.reduce((sum, acc) => sum + Math.max(0, -Number(acc.balance)), 0);
+    const loan_liabilities = loanAccounts.reduce(
+      (sum, acc) => sum + Math.max(0, Number(acc.balance)),
+      0
+    );
+    const total_liabilities = current_liabilities + loan_liabilities;
 
     const liquid_assets = total_assets;
-    const working_capital = total_assets - total_liabilities;
+    const working_capital = total_assets + credit_advance_surplus - current_liabilities;
+    const net_worth = total_assets + credit_advance_surplus - total_liabilities;
 
     return {
       total_assets,
       total_liabilities,
+      current_liabilities,
+      pay_later_liabilities,
+      loan_liabilities,
+      credit_advance_surplus,
+      net_worth,
       liquid_assets,
       working_capital,
       accounts_by_type: {
         cash: cashAccounts,
         bank: bankAccounts,
         credit_card: creditCards,
+        pay_later: payLaterAccounts,
         loan: loanAccounts
       }
     };
@@ -420,13 +497,21 @@ export const transactionApi = {
 
     await this.updateAccountBalances(transaction, (transaction as any).loan_components);
 
-    // Phase 1: Support Credit Card Statement Lines (Added in previous task)
+    // Phase 1: Support Credit Card Statement Lines for all Credit Card outflows (expense, withdrawal, transfer out)
     // Skip if it's an EMI purchase or has "EMI" in the description
     const isEmiTagged = transaction.description?.toLowerCase().includes('emi');
-    if (transaction.transaction_type === 'expense' && transaction.from_account_id && !isEmiTagged) {
+    const isCardOutflowType =
+      transaction.transaction_type === 'expense' ||
+      transaction.transaction_type === 'withdrawal' ||
+      transaction.transaction_type === 'transfer';
+
+    if (isCardOutflowType && transaction.from_account_id && !isEmiTagged) {
       const fromAccount = await accountApi.getAccountById(transaction.from_account_id);
       if (fromAccount?.account_type === 'credit_card') {
-        const statementMonth = transaction.transaction_date.slice(0, 7);
+        const statementMonth = computeStatementMonthForCard(
+          transaction.transaction_date,
+          fromAccount.statement_day
+        );
         await creditCardStatementApi.createStatementLine({
           credit_card_id: transaction.from_account_id,
           user_id: transaction.user_id,
@@ -611,14 +696,22 @@ export const transactionApi = {
         }
       }
 
-      if (data.transaction_type === 'expense' && data.from_account_id) {
+      // Delete old credit card statement lines for this transaction first
+      await supabase.from('credit_card_statement_lines').delete().eq('transaction_id', transactionId);
+
+      const isCardOutflowType =
+        data.transaction_type === 'expense' ||
+        data.transaction_type === 'withdrawal' ||
+        data.transaction_type === 'transfer';
+      const isEmiTagged = data.description?.toLowerCase().includes('emi');
+
+      if (isCardOutflowType && data.from_account_id && !isEmiTagged) {
         const fromAccount = await accountApi.getAccountById(data.from_account_id);
         if (fromAccount?.account_type === 'credit_card') {
-          // Delete old
-          await supabase.from('credit_card_statement_lines').delete().eq('transaction_id', transactionId);
-
-          // Create new
-          const statementMonth = data.transaction_date.slice(0, 7);
+          const statementMonth = computeStatementMonthForCard(
+            data.transaction_date,
+            fromAccount.statement_day
+          );
           await creditCardStatementApi.createStatementLine({
             credit_card_id: data.from_account_id,
             user_id: data.user_id,
@@ -647,8 +740,8 @@ export const transactionApi = {
       // 1. Reverse account balances first (so that sub-step cleanup queries like CC repayment reverse can lookup the transaction)
       await this.reverseAccountBalances(transaction);
 
-      // 2. Delete associated credit card statement lines
-      if (transaction.transaction_type === 'expense' && transaction.from_account_id) {
+      // 2. Delete associated credit card statement lines (covers expense, withdrawal, transfer from card)
+      if (transaction.from_account_id) {
         await supabase
           .from('credit_card_statement_lines')
           .delete()
@@ -690,7 +783,7 @@ export const transactionApi = {
       case 'expense':
         if (newTransaction.from_account_id && diff !== 0) {
           const account = await accountApi.getAccountById(newTransaction.from_account_id);
-          if (account?.account_type === 'credit_card') {
+          if (isRevolvingCreditType(account?.account_type)) {
             await this.adjustBalance(newTransaction.from_account_id, diff);
           } else {
             await this.adjustBalance(newTransaction.from_account_id, -diff);
@@ -702,7 +795,7 @@ export const transactionApi = {
         if (diff !== 0) {
           if (newTransaction.from_account_id) {
             const account = await accountApi.getAccountById(newTransaction.from_account_id);
-            if (account?.account_type === 'credit_card') {
+            if (isRevolvingCreditType(account?.account_type)) {
               await this.adjustBalance(newTransaction.from_account_id, diff);
             } else {
               await this.adjustBalance(newTransaction.from_account_id, -diff);
@@ -718,7 +811,7 @@ export const transactionApi = {
         if (diff !== 0) {
           if (newTransaction.from_account_id) {
             const fromAccount = await accountApi.getAccountById(newTransaction.from_account_id);
-            if (fromAccount?.account_type === 'credit_card') {
+            if (isRevolvingCreditType(fromAccount?.account_type)) {
               await this.adjustBalance(newTransaction.from_account_id, diff);
             } else {
               await this.adjustBalance(newTransaction.from_account_id, -diff);
@@ -726,7 +819,7 @@ export const transactionApi = {
           }
           if (newTransaction.to_account_id) {
             const toAccount = await accountApi.getAccountById(newTransaction.to_account_id);
-            if (toAccount?.account_type === 'credit_card') {
+            if (isRevolvingCreditType(toAccount?.account_type)) {
               await this.adjustBalance(newTransaction.to_account_id, -diff);
             } else {
               await this.adjustBalance(newTransaction.to_account_id, diff);
@@ -826,8 +919,8 @@ export const transactionApi = {
       case 'expense':
         if (transaction.from_account_id) {
           const account = await accountApi.getAccountById(transaction.from_account_id);
-          if (account?.account_type === 'credit_card') {
-            // Credit card: expense increases balance (debt)
+          if (isRevolvingCreditType(account?.account_type)) {
+            // Credit card / Pay-Later: expense increases balance (debt)
             await this.adjustBalance(transaction.from_account_id, amount);
           } else {
             // Bank/Cash account: expense decreases balance
@@ -837,11 +930,11 @@ export const transactionApi = {
         break;
 
       case 'withdrawal':
-        // Deduct from source account (bank/credit card)
+        // Deduct from source account (bank/credit card/pay_later)
         if (transaction.from_account_id) {
           const account = await accountApi.getAccountById(transaction.from_account_id);
-          if (account?.account_type === 'credit_card') {
-            // Credit card: withdrawal increases balance (debt)
+          if (isRevolvingCreditType(account?.account_type)) {
+            // Credit card / Pay-Later: withdrawal increases balance (debt)
             await this.adjustBalance(transaction.from_account_id, amount);
           } else {
             // Bank account: withdrawal decreases balance
@@ -857,8 +950,8 @@ export const transactionApi = {
       case 'transfer':
         if (transaction.from_account_id) {
           const fromAccount = await accountApi.getAccountById(transaction.from_account_id);
-          if (fromAccount?.account_type === 'credit_card') {
-            // Credit card: transfer from credit card increases balance (cash advance/debt)
+          if (isRevolvingCreditType(fromAccount?.account_type)) {
+            // Credit card / Pay-Later: transfer from account increases balance (debt)
             await this.adjustBalance(transaction.from_account_id, amount);
           } else {
             // Bank/Cash account: transfer decreases balance
@@ -867,8 +960,8 @@ export const transactionApi = {
         }
         if (transaction.to_account_id) {
           const toAccount = await accountApi.getAccountById(transaction.to_account_id);
-          if (toAccount?.account_type === 'credit_card') {
-            // Credit card: transfer to credit card decreases balance (payment/reduces debt)
+          if (isRevolvingCreditType(toAccount?.account_type)) {
+            // Credit card / Pay-Later: transfer to account decreases balance (payment/reduces debt)
             await this.adjustBalance(transaction.to_account_id, -amount);
           } else {
             // Bank/Cash account: transfer increases balance
@@ -925,8 +1018,8 @@ export const transactionApi = {
       case 'expense':
         if (transaction.from_account_id) {
           const account = await accountApi.getAccountById(transaction.from_account_id);
-          if (account?.account_type === 'credit_card') {
-            // Credit card: reverse expense decreases balance (debt)
+          if (isRevolvingCreditType(account?.account_type)) {
+            // Credit card / Pay-Later: reverse expense decreases balance (debt)
             await this.adjustBalance(transaction.from_account_id, -amount);
           } else {
             // Bank/Cash account: reverse expense increases balance
@@ -936,11 +1029,11 @@ export const transactionApi = {
         break;
 
       case 'withdrawal':
-        // Reverse: Add back to source account (bank/credit card)
+        // Reverse: Add back to source account (bank/credit card/pay_later)
         if (transaction.from_account_id) {
           const account = await accountApi.getAccountById(transaction.from_account_id);
-          if (account?.account_type === 'credit_card') {
-            // Credit card: reverse withdrawal decreases balance (debt)
+          if (isRevolvingCreditType(account?.account_type)) {
+            // Credit card / Pay-Later: reverse withdrawal decreases balance (debt)
             await this.adjustBalance(transaction.from_account_id, -amount);
           } else {
             // Bank account: reverse withdrawal increases balance
@@ -956,8 +1049,8 @@ export const transactionApi = {
       case 'transfer':
         if (transaction.from_account_id) {
           const fromAccount = await accountApi.getAccountById(transaction.from_account_id);
-          if (fromAccount?.account_type === 'credit_card') {
-            // Credit card: reverse transfer from credit card decreases balance (reverse cash advance)
+          if (isRevolvingCreditType(fromAccount?.account_type)) {
+            // Credit card / Pay-Later: reverse transfer from account decreases balance (debt)
             await this.adjustBalance(transaction.from_account_id, -amount);
           } else {
             // Bank/Cash account: reverse transfer increases balance
@@ -966,8 +1059,8 @@ export const transactionApi = {
         }
         if (transaction.to_account_id) {
           const toAccount = await accountApi.getAccountById(transaction.to_account_id);
-          if (toAccount?.account_type === 'credit_card') {
-            // Credit card: reverse transfer to credit card increases balance (reverse payment)
+          if (isRevolvingCreditType(toAccount?.account_type)) {
+            // Credit card / Pay-Later: reverse transfer to account increases balance (reverse payment)
             await this.adjustBalance(transaction.to_account_id, amount);
           } else {
             // Bank/Cash account: reverse transfer decreases balance
@@ -1028,7 +1121,17 @@ export const budgetApi = {
       .maybeSingle();
 
     if (error) throw error;
-    return data;
+    if (!data) return null;
+
+    const dbProvisions = (data as any).bill_provisions;
+    const localProvisions = readLocalBillProvisions(userId, year, month);
+    return {
+      ...data,
+      bill_provisions:
+        dbProvisions && Object.keys(dbProvisions).length > 0
+          ? dbProvisions
+          : localProvisions,
+    };
   },
 
   async getBudgets(userId: string): Promise<Budget[]> {
@@ -1040,40 +1143,83 @@ export const budgetApi = {
       .order('month', { ascending: false });
 
     if (error) throw error;
-    return Array.isArray(data) ? data : [];
+    return (Array.isArray(data) ? data : []).map((b) => {
+      const dbProvisions = (b as any).bill_provisions;
+      const localProvisions = readLocalBillProvisions(userId, b.year, b.month);
+      return {
+        ...b,
+        bill_provisions:
+          dbProvisions && Object.keys(dbProvisions).length > 0
+            ? dbProvisions
+            : localProvisions,
+      };
+    });
   },
 
   async createOrUpdateBudget(budget: Omit<Budget, 'id' | 'created_at' | 'updated_at'>): Promise<Budget> {
     const existing = await this.getBudget(budget.user_id, budget.month, budget.year);
+    const provisions = budget.bill_provisions || {};
+    writeLocalBillProvisions(budget.user_id, budget.year, budget.month, provisions);
 
     if (existing) {
       const { data, error } = await supabase
         .from('budgets')
-        .update({ ...budget, updated_at: new Date().toISOString() })
+        .update({ ...budget, bill_provisions: provisions, updated_at: new Date().toISOString() })
         .eq('id', existing.id)
         .select()
         .maybeSingle();
 
-      if (error) throw error;
+      if (error) {
+        // Fallback if remote DB hasn't applied bill_provisions column migration yet
+        if (String(error.message || '').toLowerCase().includes('bill_provisions') || error.code === '42703' || error.code === 'PGRST204') {
+          const { bill_provisions: _bp, ...restBudget } = budget as any;
+          const { data: fallbackData, error: fallbackErr } = await supabase
+            .from('budgets')
+            .update({ ...restBudget, updated_at: new Date().toISOString() })
+            .eq('id', existing.id)
+            .select()
+            .maybeSingle();
+          if (fallbackErr) throw fallbackErr;
+          if (!fallbackData) throw new Error('Failed to update budget');
+          return { ...fallbackData, bill_provisions: provisions };
+        }
+        throw error;
+      }
       if (!data) throw new Error('Failed to update budget');
-      return data;
+      return { ...data, bill_provisions: provisions };
     } else {
+      const payload = {
+        ...budget,
+        currency: budget.currency || 'INR',
+        budgeted_income: budget.budgeted_income || 0,
+        budgeted_expenses: budget.budgeted_expenses || 0,
+        category_budgets: budget.category_budgets || {},
+        income_category_budgets: budget.income_category_budgets || {},
+        bill_provisions: provisions,
+      };
+
       const { data, error } = await supabase
         .from('budgets')
-        .insert({
-          ...budget,
-          currency: budget.currency || 'INR',
-          budgeted_income: budget.budgeted_income || 0,
-          budgeted_expenses: budget.budgeted_expenses || 0,
-          category_budgets: budget.category_budgets || {},
-          income_category_budgets: budget.income_category_budgets || {}
-        })
+        .insert(payload)
         .select()
         .maybeSingle();
 
-      if (error) throw error;
+      if (error) {
+        if (String(error.message || '').toLowerCase().includes('bill_provisions') || error.code === '42703' || error.code === 'PGRST204') {
+          const { bill_provisions: _bp, ...restPayload } = payload as any;
+          const { data: fallbackData, error: fallbackErr } = await supabase
+            .from('budgets')
+            .insert(restPayload)
+            .select()
+            .maybeSingle();
+          if (fallbackErr) throw fallbackErr;
+          if (!fallbackData) throw new Error('Failed to create budget');
+          return { ...fallbackData, bill_provisions: provisions };
+        }
+        throw error;
+      }
       if (!data) throw new Error('Failed to create budget');
-      return data;
+      return { ...data, bill_provisions: provisions };
     }
   },
 
@@ -1094,18 +1240,50 @@ export const budgetApi = {
     const lastDay = new Date(year, month, 0).getDate();
     const endDate = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 
-    const transactions = await transactionApi.getTransactionsByDateRange(userId, startDate, endDate);
+    const [transactions, accounts, categories] = await Promise.all([
+      transactionApi.getTransactionsByDateRange(userId, startDate, endDate),
+      accountApi.getAccounts(userId),
+      categoryApi.getCategories(userId),
+    ]);
+
+    const accountTypeMap = new Map(accounts.map(a => [a.id, a.account_type]));
 
     const actual_income = transactions
       .filter(t => t.transaction_type === 'income')
       .reduce((sum, t) => sum + Number(t.amount), 0);
 
+    const credit_expenses = transactions
+      .filter(t => t.transaction_type === 'expense' && t.from_account_id && isRevolvingCreditType(accountTypeMap.get(t.from_account_id)))
+      .reduce((sum, t) => sum + Number(t.amount), 0);
+
+    const cash_bank_expenses = transactions
+      .filter(t =>
+        (t.transaction_type === 'expense' && (!t.from_account_id || !isRevolvingCreditType(accountTypeMap.get(t.from_account_id)))) ||
+        t.transaction_type === 'loan_payment'
+      )
+      .reduce((sum, t) => sum + Number(t.amount), 0);
+
+    const credit_card_repayments = transactions
+      .filter(t =>
+        t.transaction_type === 'credit_card_repayment' ||
+        (t.transaction_type === 'transfer' && t.to_account_id && isRevolvingCreditType(accountTypeMap.get(t.to_account_id)))
+      )
+      .reduce((sum, t) => sum + Number(t.amount), 0);
+
+    const loan_payments = transactions
+      .filter(t => t.transaction_type === 'loan_payment')
+      .reduce((sum, t) => sum + Number(t.amount), 0);
+
+    const total_bill_provisions = Object.values(budget.bill_provisions || {}).reduce(
+      (sum, val) => sum + Number(val || 0),
+      0
+    );
+    const total_bill_settled = credit_card_repayments + loan_payments;
+
     const actual_expenses = transactions
       .filter(t => t.transaction_type === 'expense' || t.transaction_type === 'loan_payment')
       .reduce((sum, t) => sum + Number(t.amount), 0);
 
-    // Fetch categories to map ID to name
-    const categories = await categoryApi.getCategories(userId);
     const categoryMap = new Map(categories.map(c => [c.id, c.name]));
 
     const category_analysis: Record<string, { budgeted: number; actual: number; variance: number }> = {};
@@ -1116,13 +1294,21 @@ export const budgetApi = {
 
       const actual = transactions
         .reduce((sum, t) => {
+          const isCountedType =
+            t.transaction_type === 'expense' ||
+            t.transaction_type === 'loan_payment' ||
+            (t.transaction_type === 'credit_card_repayment' &&
+              !!t.category &&
+              t.category.trim().toLowerCase() === categoryName.trim().toLowerCase());
+
           if (t.transaction_splits && t.transaction_splits.length > 0) {
             const splitSum = t.transaction_splits
               .filter(s => s.category === categoryName && (t.transaction_type === 'expense' || t.transaction_type === 'loan_payment'))
               .reduce((sSum, s) => sSum + Number(s.amount), 0);
             return sum + splitSum;
           } else {
-            const isMatch = t.category === categoryName && (t.transaction_type === 'expense' || t.transaction_type === 'loan_payment');
+            const isMatch =
+              t.category?.trim().toLowerCase() === categoryName.trim().toLowerCase() && isCountedType;
             return sum + (isMatch ? Number(t.amount) : 0);
           }
         }, 0);
@@ -1189,6 +1375,12 @@ export const budgetApi = {
       budget,
       actual_income,
       actual_expenses,
+      cash_bank_expenses,
+      credit_expenses,
+      credit_card_repayments,
+      loan_payments,
+      total_bill_provisions,
+      total_bill_settled,
       income_variance: actual_income - Number(budget.budgeted_income),
       expense_variance: Number(budget.budgeted_expenses) - actual_expenses,
       category_analysis,
@@ -1225,13 +1417,18 @@ export const budgetApi = {
     const targetCatLower = categoryName.trim().toLowerCase();
     const spent = transactions
       .reduce((sum, t) => {
+        const isBudgetTrackedType =
+          t.transaction_type === 'expense' ||
+          t.transaction_type === 'loan_payment' ||
+          t.transaction_type === 'credit_card_repayment';
+
         if (t.transaction_splits && t.transaction_splits.length > 0) {
           const splitSum = t.transaction_splits
-            .filter(s => s.category?.trim().toLowerCase() === targetCatLower && (t.transaction_type === 'expense' || t.transaction_type === 'loan_payment'))
+            .filter(s => s.category?.trim().toLowerCase() === targetCatLower && isBudgetTrackedType)
             .reduce((sSum, s) => sSum + Number(s.amount), 0);
           return sum + splitSum;
         } else {
-          const isMatch = t.category?.trim().toLowerCase() === targetCatLower && (t.transaction_type === 'expense' || t.transaction_type === 'loan_payment');
+          const isMatch = t.category?.trim().toLowerCase() === targetCatLower && isBudgetTrackedType;
           return sum + (isMatch ? Number(t.amount) : 0);
         }
       }, 0);
@@ -2469,4 +2666,137 @@ export const creditCardStatementApi = {
     // 4. Finally delete the allocation records themselves
     await this.deleteAllocations(repaymentId);
   }
+};
+
+function getLocalRecurringBillsKey(userId: string): string {
+  return `smartfinhub_recurring_bills_${userId}`;
+}
+
+function readLocalRecurringBills(userId: string): RecurringBill[] {
+  try {
+    const raw = localStorage.getItem(getLocalRecurringBillsKey(userId));
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalRecurringBills(userId: string, bills: RecurringBill[]): void {
+  try {
+    localStorage.setItem(getLocalRecurringBillsKey(userId), JSON.stringify(bills));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isMissingRecurringBillsTable(error: any): boolean {
+  const msg = String(error?.message || '').toLowerCase();
+  return error?.code === '42P01' || error?.code === 'PGRST205' || msg.includes('recurring_bills');
+}
+
+export const recurringBillApi = {
+  async getRecurringBills(userId: string): Promise<RecurringBill[]> {
+    const { data, error } = await supabase
+      .from('recurring_bills')
+      .select('*')
+      .eq('user_id', userId)
+      .order('due_day', { ascending: true });
+
+    if (error) {
+      if (isMissingRecurringBillsTable(error)) {
+        return readLocalRecurringBills(userId);
+      }
+      throw error;
+    }
+    return Array.isArray(data) ? data : [];
+  },
+
+  async createRecurringBill(
+    bill: Omit<RecurringBill, 'id' | 'created_at' | 'updated_at'>
+  ): Promise<RecurringBill> {
+    const { data, error } = await supabase
+      .from('recurring_bills')
+      .insert(bill)
+      .select()
+      .single();
+
+    if (error) {
+      if (isMissingRecurringBillsTable(error)) {
+        const now = new Date().toISOString();
+        const localItem: RecurringBill = {
+          ...bill,
+          id: `local-${crypto.randomUUID()}`,
+          created_at: now,
+          updated_at: now,
+        };
+        const list = readLocalRecurringBills(bill.user_id);
+        list.push(localItem);
+        writeLocalRecurringBills(bill.user_id, list);
+        return localItem;
+      }
+      throw error;
+    }
+    return data;
+  },
+
+  async updateRecurringBill(
+    id: string,
+    userId: string,
+    updates: Partial<RecurringBill>
+  ): Promise<RecurringBill> {
+    if (id.startsWith('local-')) {
+      const list = readLocalRecurringBills(userId);
+      const updated = list.map((b) =>
+        b.id === id ? { ...b, ...updates, updated_at: new Date().toISOString() } : b
+      );
+      writeLocalRecurringBills(userId, updated);
+      const found = updated.find((b) => b.id === id);
+      if (!found) throw new Error('Recurring bill not found');
+      return found;
+    }
+
+    const { data, error } = await supabase
+      .from('recurring_bills')
+      .update({ ...updates, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) {
+      if (isMissingRecurringBillsTable(error)) {
+        const list = readLocalRecurringBills(userId);
+        const updated = list.map((b) =>
+          b.id === id ? { ...b, ...updates, updated_at: new Date().toISOString() } : b
+        );
+        writeLocalRecurringBills(userId, updated);
+        const found = updated.find((b) => b.id === id);
+        if (!found) throw new Error('Recurring bill not found');
+        return found;
+      }
+      throw error;
+    }
+    return data;
+  },
+
+  async deleteRecurringBill(id: string, userId: string): Promise<void> {
+    if (id.startsWith('local-')) {
+      const list = readLocalRecurringBills(userId).filter((b) => b.id !== id);
+      writeLocalRecurringBills(userId, list);
+      return;
+    }
+
+    const { error } = await supabase
+      .from('recurring_bills')
+      .delete()
+      .eq('id', id);
+
+    if (error) {
+      if (isMissingRecurringBillsTable(error)) {
+        const list = readLocalRecurringBills(userId).filter((b) => b.id !== id);
+        writeLocalRecurringBills(userId, list);
+        return;
+      }
+      throw error;
+    }
+  },
 };

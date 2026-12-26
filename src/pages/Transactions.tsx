@@ -28,6 +28,7 @@ import {
   X,
   Sparkles,
   CheckCircle2,
+  CreditCard,
 } from 'lucide-react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useToast } from '@/hooks/use-toast';
@@ -76,6 +77,7 @@ export default function Transactions() {
   // Filter States
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState<string>('all');
+  const [filterMode, setFilterMode] = useState<string>('all');
   const [filterAccount, setFilterAccount] = useState<string>('all');
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [datePreset, setDatePreset] = useState<string>('all');
@@ -147,6 +149,33 @@ export default function Transactions() {
     }
   };
 
+  const accountMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+
+  const getTransactionMode = (tx: Transaction): 'credit' | 'bank' | 'cash' | 'other' => {
+    const fromAcc = tx.from_account_id ? accountMap.get(tx.from_account_id) : undefined;
+    const toAcc = tx.to_account_id ? accountMap.get(tx.to_account_id) : undefined;
+    if (
+      fromAcc?.account_type === 'credit_card' ||
+      toAcc?.account_type === 'credit_card' ||
+      fromAcc?.account_type === 'pay_later' ||
+      toAcc?.account_type === 'pay_later' ||
+      fromAcc?.account_type === 'loan' ||
+      toAcc?.account_type === 'loan' ||
+      tx.transaction_type === 'credit_card_repayment' ||
+      tx.transaction_type === 'loan_payment' ||
+      tx.transaction_type === 'interest_charge'
+    ) {
+      return 'credit';
+    }
+    if (fromAcc?.account_type === 'bank' || toAcc?.account_type === 'bank') {
+      return 'bank';
+    }
+    if (fromAcc?.account_type === 'cash' || toAcc?.account_type === 'cash') {
+      return 'cash';
+    }
+    return 'other';
+  };
+
   const filteredAndSortedTransactions = useMemo(() => {
     return transactions
       .filter((transaction) => {
@@ -174,6 +203,13 @@ export default function Transactions() {
         // 2. Transaction Type
         if (filterType !== 'all') {
           if (transaction.transaction_type !== filterType) {
+            return false;
+          }
+        }
+
+        // 2b. Payment Mode (Cash / Bank / Credit)
+        if (filterMode !== 'all') {
+          if (getTransactionMode(transaction) !== filterMode) {
             return false;
           }
         }
@@ -279,8 +315,10 @@ export default function Transactions() {
       });
   }, [
     transactions,
+    accountMap,
     searchQuery,
     filterType,
+    filterMode,
     filterAccount,
     filterCategory,
     datePreset,
@@ -295,6 +333,7 @@ export default function Transactions() {
     let count = 0;
     if (searchQuery.trim()) count++;
     if (filterType !== 'all') count++;
+    if (filterMode !== 'all') count++;
     if (filterAccount !== 'all') count++;
     if (filterCategory !== 'all') count++;
     if (datePreset !== 'all') count++;
@@ -304,6 +343,7 @@ export default function Transactions() {
   }, [
     searchQuery,
     filterType,
+    filterMode,
     filterAccount,
     filterCategory,
     datePreset,
@@ -311,9 +351,44 @@ export default function Transactions() {
     maxAmount,
   ]);
 
+  const ledgerSummary = useMemo(() => {
+    let cashBankExpenses = 0;
+    let creditPurchases = 0;
+    let creditSettlements = 0;
+
+    for (const tx of filteredAndSortedTransactions) {
+      const amt = Number(tx.amount || 0);
+      const fromAcc = tx.from_account_id ? accountMap.get(tx.from_account_id) : undefined;
+      if (tx.transaction_type === 'expense') {
+        if (fromAcc?.account_type === 'credit_card' || fromAcc?.account_type === 'pay_later') {
+          creditPurchases += amt;
+        } else {
+          cashBankExpenses += amt;
+        }
+      } else if (
+        tx.transaction_type === 'credit_card_repayment' ||
+        tx.transaction_type === 'loan_payment'
+      ) {
+        creditSettlements += amt;
+      }
+    }
+
+    const totalCreditLiability = accounts
+      .filter((a) => a.account_type === 'credit_card' || a.account_type === 'pay_later' || a.account_type === 'loan')
+      .reduce((s, a) => s + Math.max(0, Number(a.balance || 0)), 0);
+
+    return {
+      cashBankExpenses,
+      creditPurchases,
+      creditSettlements,
+      totalCreditLiability,
+    };
+  }, [filteredAndSortedTransactions, accounts, accountMap]);
+
   const handleResetFilters = () => {
     setSearchQuery('');
     setFilterType('all');
+    setFilterMode('all');
     setFilterAccount('all');
     setFilterCategory('all');
     setDatePreset('all');
@@ -581,6 +656,44 @@ export default function Transactions() {
             >
               Credit Card Repayments
             </Badge>
+            <Badge
+              variant={filterMode === 'credit' ? 'default' : 'outline'}
+              className={`cursor-pointer px-3 py-1.5 text-xs font-medium transition-all flex items-center gap-1 ${
+                filterMode === 'credit' ? '' : 'border-purple-300 text-purple-700 dark:text-purple-300 hover:bg-purple-500/10'
+              }`}
+              onClick={() => setFilterMode(filterMode === 'credit' ? 'all' : 'credit')}
+            >
+              <CreditCard className="h-3 w-3" />
+              Credit Transactions
+            </Badge>
+          </div>
+
+          {/* Accounting Ledger Strip: Cash/Bank vs Credit vs Liabilities */}
+          <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
+            <Card className="p-3.5">
+              <div className="text-[11px] font-medium text-muted-foreground uppercase">Cash & Bank Expenses</div>
+              <div className="text-lg font-bold mt-1 tabular-nums">
+                {formatCurrency(ledgerSummary.cashBankExpenses, accounts[0]?.currency || 'INR')}
+              </div>
+            </Card>
+            <Card className="p-3.5 border-purple-500/20 bg-purple-500/5">
+              <div className="text-[11px] font-medium text-purple-700 dark:text-purple-300 uppercase">Credit Card Purchases</div>
+              <div className="text-lg font-bold mt-1 text-purple-700 dark:text-purple-300 tabular-nums">
+                {formatCurrency(ledgerSummary.creditPurchases, accounts[0]?.currency || 'INR')}
+              </div>
+            </Card>
+            <Card className="p-3.5">
+              <div className="text-[11px] font-medium text-muted-foreground uppercase">Credit & Loan Settlements</div>
+              <div className="text-lg font-bold mt-1 text-blue-600 dark:text-blue-400 tabular-nums">
+                {formatCurrency(ledgerSummary.creditSettlements, accounts[0]?.currency || 'INR')}
+              </div>
+            </Card>
+            <Card className="p-3.5 border-rose-500/20 bg-rose-500/5">
+              <div className="text-[11px] font-medium text-rose-700 dark:text-rose-300 uppercase">Active Liabilities (CC + Loan)</div>
+              <div className="text-lg font-bold mt-1 text-rose-600 dark:text-rose-400 tabular-nums">
+                {formatCurrency(ledgerSummary.totalCreditLiability, accounts[0]?.currency || 'INR')}
+              </div>
+            </Card>
           </div>
 
           {/* Search & Sliders Filter Controls Bar */}
@@ -679,6 +792,24 @@ export default function Transactions() {
                           {acc.account_name} ({acc.institution_name})
                         </SelectItem>
                       ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {/* Payment Mode Selector */}
+                <div className="space-y-2">
+                  <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Payment Mode
+                  </Label>
+                  <Select value={filterMode} onValueChange={setFilterMode}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="All Modes" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Modes</SelectItem>
+                      <SelectItem value="cash">Cash</SelectItem>
+                      <SelectItem value="bank">Bank</SelectItem>
+                      <SelectItem value="credit">Credit (Card & Loan)</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -834,6 +965,12 @@ export default function Transactions() {
                   <X className="h-3 w-3 cursor-pointer" onClick={() => setFilterType('all')} />
                 </Badge>
               )}
+              {filterMode !== 'all' && (
+                <Badge variant="secondary" className="flex items-center gap-1 capitalize">
+                  Mode: {filterMode}
+                  <X className="h-3 w-3 cursor-pointer" onClick={() => setFilterMode('all')} />
+                </Badge>
+              )}
               {filterAccount !== 'all' && (
                 <Badge variant="secondary" className="flex items-center gap-1">
                   Account: {accounts.find((a) => a.id === filterAccount)?.account_name || 'Selected'}
@@ -910,6 +1047,7 @@ export default function Transactions() {
                       <TableRow>
                         <TableHead className="whitespace-nowrap">Date</TableHead>
                         <TableHead className="whitespace-nowrap">Type</TableHead>
+                        <TableHead className="whitespace-nowrap">Account / Mode</TableHead>
                         <TableHead className="whitespace-nowrap">Description</TableHead>
                         <TableHead className="whitespace-nowrap">Category</TableHead>
                         <TableHead className="text-right whitespace-nowrap">Amount</TableHead>
@@ -917,7 +1055,16 @@ export default function Transactions() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {filteredAndSortedTransactions.map((transaction) => (
+                      {filteredAndSortedTransactions.map((transaction) => {
+                        const mode = getTransactionMode(transaction);
+                        const fromAcc = transaction.from_account_id ? accountMap.get(transaction.from_account_id) : undefined;
+                        const toAcc = transaction.to_account_id ? accountMap.get(transaction.to_account_id) : undefined;
+                        const accFlow =
+                          fromAcc && toAcc
+                            ? `${fromAcc.account_name} → ${toAcc.account_name}`
+                            : fromAcc?.account_name || toAcc?.account_name || '-';
+
+                        return (
                         <TableRow key={transaction.id}>
                           <TableCell className="whitespace-nowrap">{formatDate(transaction.transaction_date)}</TableCell>
                           <TableCell className="whitespace-nowrap">
@@ -926,6 +1073,25 @@ export default function Transactions() {
                               <Badge variant={getTransactionBadgeVariant(transaction.transaction_type)}>
                                 {transaction.transaction_type}
                               </Badge>
+                            </div>
+                          </TableCell>
+                          <TableCell className="max-w-[200px]">
+                            <div className="flex flex-col gap-0.5">
+                              <Badge
+                                variant="outline"
+                                className={`w-fit text-[10px] py-0 px-1.5 ${
+                                  mode === 'credit'
+                                    ? 'border-purple-400/50 bg-purple-500/10 text-purple-700 dark:text-purple-300'
+                                    : mode === 'bank'
+                                      ? 'border-blue-400/50 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                                      : 'border-emerald-400/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {mode === 'credit' ? 'Credit' : mode === 'bank' ? 'Bank' : mode === 'cash' ? 'Cash' : 'Ledger'}
+                              </Badge>
+                              <span className="text-xs text-muted-foreground truncate" title={accFlow}>
+                                {accFlow}
+                              </span>
                             </div>
                           </TableCell>
                           <TableCell className="max-w-xs">
@@ -983,7 +1149,8 @@ export default function Transactions() {
                             </div>
                           </TableCell>
                         </TableRow>
-                      ))}
+                      );
+                      })}
                     </TableBody>
                   </Table>
                 </div>

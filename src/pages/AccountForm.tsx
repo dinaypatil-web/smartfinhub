@@ -230,10 +230,18 @@ export default function AccountForm() {
         loan_start_date: formData.account_type === 'loan' ? formData.loan_start_date : null,
         interest_rate_type: formData.account_type === 'loan' ? formData.interest_rate_type : null,
         current_interest_rate: formData.account_type === 'loan' ? parseFloat(formData.current_interest_rate) : null,
-        due_date: formData.account_type === 'loan' ? parseInt(formData.due_date) : null,
+        due_date:
+          formData.account_type === 'loan'
+            ? parseInt(formData.due_date)
+            : formData.account_type === 'pay_later' && formData.due_date
+              ? parseInt(formData.due_date)
+              : null,
         statement_day: formData.account_type === 'credit_card' && formData.statement_day ? parseInt(formData.statement_day) : null,
         due_day: formData.account_type === 'credit_card' && formData.due_day ? parseInt(formData.due_day) : null,
-        credit_limit: formData.account_type === 'credit_card' && formData.credit_limit ? parseFloat(formData.credit_limit) : null,
+        credit_limit:
+          (formData.account_type === 'credit_card' || formData.account_type === 'pay_later') && formData.credit_limit
+            ? parseFloat(formData.credit_limit)
+            : null,
       };
 
       let savedAccountId = id;
@@ -365,6 +373,7 @@ export default function AccountForm() {
                   <SelectItem value="cash">Cash</SelectItem>
                   <SelectItem value="bank">Bank Account</SelectItem>
                   <SelectItem value="credit_card">Credit Card</SelectItem>
+                  <SelectItem value="pay_later">Pay Later / Vendor Credit</SelectItem>
                   <SelectItem value="loan">Loan Account</SelectItem>
                 </SelectContent>
               </Select>
@@ -589,7 +598,7 @@ export default function AccountForm() {
 
             <div className="space-y-2">
               <Label htmlFor="balance">
-                {formData.account_type === 'loan' || formData.account_type === 'credit_card' 
+                {formData.account_type === 'loan' || formData.account_type === 'credit_card' || formData.account_type === 'pay_later'
                   ? 'Outstanding Balance *' 
                   : 'Current Balance *'}
               </Label>
@@ -660,6 +669,39 @@ export default function AccountForm() {
                   <p className="text-sm text-muted-foreground">
                     Maximum credit limit for this card. You'll be warned when approaching this limit.
                   </p>
+                </div>
+              </>
+            )}
+
+            {formData.account_type === 'pay_later' && (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor="due_date">Bill Due Day of Month (Optional)</Label>
+                  <Input
+                    id="due_date"
+                    type="number"
+                    min="1"
+                    max="31"
+                    value={formData.due_date}
+                    onChange={(e) => setFormData({ ...formData, due_date: e.target.value })}
+                    placeholder="e.g., 5"
+                  />
+                  <p className="text-sm text-muted-foreground">
+                    Day of month when pay-later / vendor payable is due (1-31)
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="credit_limit">Approved Credit Limit (Optional)</Label>
+                  <Input
+                    id="credit_limit"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={formData.credit_limit}
+                    onChange={(e) => setFormData({ ...formData, credit_limit: e.target.value })}
+                    placeholder="e.g., 25000"
+                  />
                 </div>
               </>
             )}

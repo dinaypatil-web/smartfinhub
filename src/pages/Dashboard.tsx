@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useHybridAuth as useAuth } from '@/contexts/HybridAuthContext';
-import { accountApi, transactionApi, interestRateApi, emiApi, budgetApi, creditCardStatementApi } from '@/db/api';
+import { accountApi, transactionApi, interestRateApi, emiApi, budgetApi, creditCardStatementApi, loanEMIPaymentApi, recurringBillApi, categoryApi } from '@/db/api';
 import type { Account, Transaction, FinancialSummary, EMITransaction } from '@/types/types';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -8,7 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Progress } from '@/components/ui/progress';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { formatCurrency, formatAccountNumber } from '@/utils/format';
-import { Plus, Wallet, CreditCard, TrendingUp, TrendingDown, Building2, AlertCircle, Calculator, DollarSign, ExternalLink, Sparkles, Calendar } from 'lucide-react';
+import { Plus, Wallet, CreditCard, TrendingUp, TrendingDown, Building2, AlertCircle, AlertTriangle, Calculator, DollarSign, ExternalLink, Sparkles, Calendar, CalendarClock, ShieldCheck } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 import { calculateEMI, calculateAccruedInterest } from '@/utils/loanCalculations';
@@ -28,6 +28,11 @@ import {
 } from '@/utils/statementCalculations';
 import { checkAndPostInterestForAllLoans, getAccruedInterestReference } from '@/utils/loanInterestPosting';
 import { calculateMonthlyCashFlow, getCreditCardDuesDetails } from '@/utils/cashFlowCalculations';
+import {
+  computeMonthlyOutstandingBills,
+  computeLiquidityShortfallWarning,
+  type LiquidityShortfallWarning,
+} from '@/utils/budgetBills';
 import { useToast } from '@/hooks/use-toast';
 import InterestRateChart from '@/components/InterestRateChart';
 import InterestRateTable from '@/components/InterestRateTable';
@@ -71,6 +76,7 @@ export default function Dashboard() {
     nextDueDate: Date | null;
   }>>([]);
   const [accountAdvanceBalances, setAccountAdvanceBalances] = useState<Record<string, number>>({});
+  const [liquidityWarning, setLiquidityWarning] = useState<LiquidityShortfallWarning | null>(null);
 
   const currency = profile?.default_currency || 'INR';
 
@@ -228,15 +234,38 @@ export default function Dashboard() {
         ...(summaryData?.accounts_by_type.cash || []),
         ...(summaryData?.accounts_by_type.bank || []),
         ...(summaryData?.accounts_by_type.credit_card || []),
+        ...(summaryData?.accounts_by_type.pay_later || []),
         ...(summaryData?.accounts_by_type.loan || [])
       ];
 
-      const budget = await budgetApi.getBudget(user.id, currentMonth, currentYear);
+      const [budget, statementLines, allEmis, loanEMIPayments, recurringBills, categories] = await Promise.all([
+        budgetApi.getBudget(user.id, currentMonth, currentYear),
+        creditCardStatementApi.getAllStatementLines(user.id),
+        emiApi.getEMIsByUser(user.id),
+        loanEMIPaymentApi.getLoanEMIPayments(user.id),
+        recurringBillApi.getRecurringBills(user.id),
+        categoryApi.getCategories(user.id),
+      ]);
+
       const cashFlowData = calculateMonthlyCashFlow(allAccounts, allTransactions, accountTxs, emis, budget || null, currentMonth, currentYear, advanceMap);
       setCashFlow(cashFlowData);
 
       const details = getCreditCardDuesDetails(allAccounts, accountTxs, emis, advanceMap);
       setCreditCardDuesDetails(details);
+
+      const { bills } = computeMonthlyOutstandingBills({
+        month: currentMonth,
+        year: currentYear,
+        accounts: allAccounts,
+        transactions: allTransactions,
+        statementLines,
+        emis: allEmis,
+        loanEMIPayments,
+        advanceBalances: advanceMap,
+        recurringBills,
+        categories,
+      });
+      setLiquidityWarning(computeLiquidityShortfallWarning(allAccounts, bills));
     } catch (error) {
       console.error('Error:', error);
     }
@@ -350,6 +379,8 @@ export default function Dashboard() {
         return 'Bank Account';
       case 'credit_card':
         return 'Credit Card';
+      case 'pay_later':
+        return 'Pay Later / Credit';
       case 'loan':
         return 'Loan Account';
       default:
@@ -539,11 +570,11 @@ export default function Dashboard() {
               </CardContent>
             </Card>
 
-            {/* Current Liabilities */}
+            {/* Liabilities (Credit Cards & Loans) */}
             <Card className="border border-border/70 rounded-2xl p-5 shadow-card hover:shadow-card-hover transition-all duration-300 hover:-translate-y-1 bg-card animate-slide-up animate-stagger-1 group">
               <CardHeader className="flex flex-row items-center justify-between p-0 pb-3 space-y-0">
                 <CardTitle className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                  Current Liabilities
+                  Total Liabilities
                 </CardTitle>
                 <div className="h-9 w-9 rounded-xl bg-rose-500/10 flex items-center justify-center text-rose-600 dark:text-rose-400 group-hover:scale-110 transition-transform">
                   <TrendingDown className="h-4 w-4" />
@@ -554,14 +585,18 @@ export default function Dashboard() {
                   {formatCurrency(summary?.total_liabilities || 0, currency)}
                 </div>
                 <div className="flex flex-col mt-2 gap-1.5">
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground font-medium">
+                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground font-medium flex-wrap">
                     <span className="h-1.5 w-1.5 rounded-full bg-rose-500"></span>
-                    <span>Credit cards & obligations</span>
+                    <span>
+                      Cards: {formatCurrency(summary?.current_liabilities || 0, currency)}
+                      {(summary?.pay_later_liabilities || 0) > 0 && ` • Pay Later: ${formatCurrency(summary?.pay_later_liabilities || 0, currency)}`}
+                      {(summary?.loan_liabilities || 0) > 0 && ` • Loans: ${formatCurrency(summary?.loan_liabilities || 0, currency)}`}
+                    </span>
                   </div>
                   {cashFlow && cashFlow.creditCardDues > 0 && (
                     <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-purple-500/10 text-purple-700 dark:text-purple-300 text-[11px] font-semibold w-fit">
                       <span className="h-1.5 w-1.5 rounded-full bg-purple-500 animate-pulse"></span>
-                      Monthly Dues: {formatCurrency(cashFlow.creditCardDues, currency)}
+                      Monthly CC Dues: {formatCurrency(cashFlow.creditCardDues, currency)}
                     </div>
                   )}
                 </div>
@@ -611,12 +646,73 @@ export default function Dashboard() {
             </Card>
           </div>
 
+          {/* Pre-Due Cash-Flow & Bill Liquidity Warning */}
+          {liquidityWarning && (liquidityWarning.totalRemainingBillsDue > 0 || liquidityWarning.overdueCount > 0) && (
+            <Card
+              className={`border rounded-2xl shadow-card ${
+                liquidityWarning.severity === 'shortfall'
+                  ? 'border-destructive/50 bg-destructive/5'
+                  : liquidityWarning.severity === 'tight'
+                  ? 'border-amber-500/50 bg-amber-50/50 dark:bg-amber-950/20'
+                  : 'border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/15'
+              }`}
+            >
+              <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  {liquidityWarning.severity === 'shortfall' ? (
+                    <AlertTriangle className="h-5 w-5 text-destructive shrink-0 mt-0.5" />
+                  ) : liquidityWarning.severity === 'tight' ? (
+                    <CalendarClock className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <ShieldCheck className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  )}
+                  <div className="space-y-1">
+                    <div className="text-sm font-semibold text-foreground flex flex-wrap items-center gap-2">
+                      <span>
+                        {liquidityWarning.severity === 'shortfall'
+                          ? `Bill Repayment Shortfall Warning: Short by ${formatCurrency(liquidityWarning.shortfallAmount, currency)}`
+                          : liquidityWarning.severity === 'tight'
+                          ? `Upcoming Bills Due Soon (${liquidityWarning.upcomingWithin7DaysCount} within 7 days / ${liquidityWarning.overdueCount} overdue)`
+                          : `Bills Covered: ${formatCurrency(liquidityWarning.surplusAfterBills, currency)} Cash Buffer After Remaining Dues`}
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Liquid Cash & Bank Balance:{' '}
+                      <strong className="text-foreground">
+                        {formatCurrency(liquidityWarning.liquidCashAndBank, currency)}
+                      </strong>{' '}
+                      vs. Remaining Bills Due This Month:{' '}
+                      <strong className="text-foreground">
+                        {formatCurrency(liquidityWarning.totalRemainingBillsDue, currency)}
+                      </strong>{' '}
+                      {liquidityWarning.dueWithinNext7DaysAmount > 0 &&
+                        `(${formatCurrency(liquidityWarning.dueWithinNext7DaysAmount, currency)} due within 7 days)`}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Link to="/budgets">
+                    <Button size="sm" variant="outline" className="text-xs h-8">
+                      Review Bills & Budget
+                    </Button>
+                  </Link>
+                  <Link to="/accounts">
+                    <Button size="sm" className="text-xs h-8">
+                      Settle Now
+                    </Button>
+                  </Link>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
           {/* Quick Links - Bank Apps and Payment Apps */}
           <QuickLinks
             countryCode={profile?.default_country || 'US'}
             accounts={summary ? [
               ...summary.accounts_by_type.bank,
               ...summary.accounts_by_type.credit_card,
+              ...summary.accounts_by_type.pay_later,
               ...summary.accounts_by_type.loan
             ] : []}
           />
@@ -1208,8 +1304,47 @@ export default function Dashboard() {
                   );
                 })}
 
+                {summary?.accounts_by_type.pay_later.map((account) => (
+                  <div
+                    key={account.id}
+                    className="p-4 rounded-xl border border-border/60 bg-muted/20 hover:bg-muted/40 transition-colors cursor-pointer"
+                    onClick={() => handleAccountClick(account)}
+                  >
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center gap-3">
+                        <div className="h-10 w-10 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400">
+                          <CreditCard className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <div className="font-semibold text-sm text-foreground flex items-center gap-2">
+                            {account.account_name}
+                            <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                              Pay Later
+                            </span>
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {account.institution_name || 'Vendor / BNPL Credit'}
+                            {account.due_date ? ` • Due Day ${account.due_date}` : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-extrabold text-sm sm:text-base text-rose-600 dark:text-rose-400 tabular-nums">
+                          {formatCurrency(Number(account.balance), account.currency)}
+                        </div>
+                        {Number(account.credit_limit || 0) > 0 && (
+                          <div className="text-xs text-muted-foreground">
+                            Limit: {formatCurrency(Number(account.credit_limit), account.currency)}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+
                 {!summary || (summary.accounts_by_type.bank.length === 0 &&
                   summary.accounts_by_type.credit_card.length === 0 &&
+                  summary.accounts_by_type.pay_later.length === 0 &&
                   summary.accounts_by_type.loan.length === 0 &&
                   summary.accounts_by_type.cash.length === 0) && (
                     <div className="text-center py-10 text-muted-foreground">
